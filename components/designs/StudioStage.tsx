@@ -29,6 +29,7 @@ import {
     ActivityIndicator,
     Image,
     LayoutChangeEvent,
+    Platform,
     Pressable,
     StyleSheet,
     Text,
@@ -38,6 +39,13 @@ import {
 import type { DesignPreviewFrame } from "./design-status";
 import { formatClock, frameAt, isPlayerEcho } from "./studio-layout";
 import { selectionFrom, type Selection } from "./selection";
+import {
+    injectCommand,
+    parsePlayerMessage,
+    studioMessage,
+    type PlayerCommand,
+} from "./player-bridge";
+import { WebView } from "react-native-webview";
 
 export interface StudioStageProps {
     renderUrl?: string;
@@ -168,32 +176,46 @@ const StudioStage: React.FC<StudioStageProps> = ({
     // bridge (pkg/hfproject/player.go) and this is the other end of it.
     const playerFrame = useRef<HTMLIFrameElement | null>(null);
 
+    // ── The same protocol over a second transport ───────────────────────
+    // On a phone the player is not an iframe on another origin, it is a
+    // WebView showing the whole page — so there is no contentWindow to post
+    // into and no parent to post back from. react-native-webview gives us
+    // injectJavaScript one way and onMessage the other, carrying exactly
+    // the messages the web path carries. See player-bridge.ts, and
+    // pkg/hfproject/player.go, whose bridge used to refuse to install at all
+    // when it could not see a parent frame.
+    const playerView = useRef<WebView | null>(null);
+    const native = Platform.OS !== "web";
+
     // The last position the PLAYER told us. Without it, echoing that position
     // back as a seek would fight the film's own clock on every tick.
     const fromPlayer = useRef<number | null>(null);
 
     const postToPlayer = useCallback(
-        (type: "seek" | "play" | "pause" | "hello" | "highlight", timeMs?: number, elementId?: string) => {
+        (type: PlayerCommand, timeMs?: number, elementId?: string) => {
+            if (!previewUrl) return;
+            const msg = studioMessage(type, timeMs, elementId);
+            if (native) {
+                playerView.current?.injectJavaScript(injectCommand(msg));
+                return;
+            }
             const frame = playerFrame.current;
-            if (!frame?.contentWindow || !previewUrl) return;
+            if (!frame?.contentWindow) return;
             try {
-                frame.contentWindow.postMessage(
-                    { source: "trendly-studio", type, timeMs, elementId },
-                    new URL(previewUrl).origin
-                );
+                frame.contentWindow.postMessage(msg, new URL(previewUrl).origin);
             } catch {
                 // A malformed previewUrl is not worth failing the stage over.
             }
         },
-        [previewUrl]
+        [previewUrl, native]
     );
 
-    // The playhead coming back, so the timeline follows the film.
-    useEffect(() => {
-        if (!liveActive || typeof window === "undefined" || !window.addEventListener) return;
-        const onMessage = (e: MessageEvent) => {
-            const d = e.data as { source?: string; type?: string; timeMs?: number } | null;
-            if (!d || d.source !== "trendly-player") return;
+    // What a message from the player means, once — both transports land
+    // here, so a change to the protocol cannot be half-applied.
+    const onPlayerMessage = useCallback(
+        (raw: unknown) => {
+            const d = parsePlayerMessage(raw);
+            if (!d) return;
             // A click arrives on the same channel as the clock. Resolved
             // here rather than in the screen so there is one place that
             // knows what the player's messages mean.
@@ -204,10 +226,20 @@ const StudioStage: React.FC<StudioStageProps> = ({
             if (typeof d.timeMs !== "number") return;
             fromPlayer.current = d.timeMs;
             onPositionFromVideo(d.timeMs);
-        };
+        },
+        [onSelectElement, onPositionFromVideo]
+    );
+
+    // The playhead coming back, so the timeline follows the film.
+    useEffect(() => {
+        // Web only: native receives the same messages through the WebView's
+        // onMessage prop, below.
+        if (native || !liveActive) return;
+        if (typeof window === "undefined" || !window.addEventListener) return;
+        const onMessage = (e: MessageEvent) => onPlayerMessage(e.data);
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-    }, [liveActive, onPositionFromVideo, onSelectElement]);
+    }, [native, liveActive, onPlayerMessage]);
 
     // The ring follows the selection, including when it is cleared — a
     // ring left behind after the user clicked away is worse than none.
@@ -241,7 +273,31 @@ const StudioStage: React.FC<StudioStageProps> = ({
 
                     Web only. 776 KB of JavaScript, and a React Native WebView
                     has never been tried with it; a phone keeps the stills. */}
-                {liveActive ? (
+                {liveActive && native ? (
+                    <View style={styles.liveFill}>
+                        {/* The same page the web shows in an iframe, in the
+                            one container a phone has for it. The player's
+                            own bridge posts back through
+                            window.ReactNativeWebView — see player-bridge.ts
+                            and pkg/hfproject/player.go. */}
+                        <WebView
+                            ref={playerView}
+                            source={{ uri: previewUrl as string }}
+                            originWhitelist={["*"]}
+                            javaScriptEnabled
+                            domStorageEnabled
+                            allowsInlineMediaPlayback
+                            mediaPlaybackRequiresUserAction={false}
+                            scrollEnabled={false}
+                            // The film letterboxes itself; a white flash
+                            // behind it while 776 KB of player loads reads
+                            // as a broken page.
+                            style={styles.liveWeb}
+                            onLoadEnd={() => postToPlayer("hello")}
+                            onMessage={(e) => onPlayerMessage(e.nativeEvent.data)}
+                        />
+                    </View>
+                ) : liveActive ? (
                     <View style={styles.liveFill}>
                         {React.createElement("iframe", {
                             ref: playerFrame,
@@ -379,6 +435,10 @@ function useStyles(colors: ReturnType<typeof Colors>) {
                 },
                 video: { width: "100%", height: "100%" },
                 liveFill: { width: "100%", height: "100%" },
+                // Black, not transparent: the film letterboxes itself, and
+                // a white flash behind it while 776 KB of player loads
+                // reads as a broken page rather than a loading one.
+                liveWeb: { width: "100%", height: "100%", backgroundColor: "#000" },
                 blank: { flex: 1, alignItems: "center", justifyContent: "center", gap: 8 },
                 blankText: {
                     fontSize: fs(11),

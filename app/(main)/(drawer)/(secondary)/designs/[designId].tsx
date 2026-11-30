@@ -81,13 +81,15 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "
  * how you get a picture showing one scene while the timeline points at
  * another.
  *
- * ── Why the stage is a frame, not a live player ───────────────────────────
- * Hyperframes' own player would scrub the real composition, but the project
- * in S3 is not self-contained (GSAP is vendored at render time), and the
- * player needs a native WebView nothing here has tested. So an unrendered
- * design scrubs its PREVIEW FRAMES, and a rendered one plays its file. Both
- * drive the same transport, because which artefact is behind the picture is
- * our problem rather than the user's.
+ * ── The stage shows the film itself wherever it can ───────────────────────
+ * Hyperframes' own player scrubs the real composition, so that is what the
+ * stage mounts when a design has been prepared: an iframe on the web, a
+ * WebView on a phone (Phase 17b — the player's own bridge used to refuse to
+ * install without a parent frame, which is why a phone used to get stills).
+ * Without a preview an unrendered design scrubs its PREVIEW FRAMES and a
+ * rendered one plays its file. All three drive the same transport, because
+ * which artefact is behind the picture is our problem rather than the
+ * user's.
  *
  * ── Why this polls ────────────────────────────────────────────────────────
  * Authoring, previewing and rendering all outlive the request that starts
@@ -180,9 +182,10 @@ const DesignDetail = () => {
         };
     }, []);
     const [pane, setPane] = useState<MobilePane>("stage");
-    // Watching the live composition rather than the rendered file. Web only:
-    // the player is 776 KB of JavaScript and a React Native WebView has never
-    // been tried with it, so a phone keeps the stills.
+    // Watching the live composition rather than the rendered file. On every
+    // platform since Phase 17b: the player is 776 KB of JavaScript behind an
+    // iframe on the web and a WebView on a phone, and both speak the same
+    // bridge (components/designs/player-bridge.ts).
     const [live, setLive] = useState(false);
 
     // The stored brief is seeded ONCE, and never over text the user has
@@ -1029,7 +1032,12 @@ const DesignDetail = () => {
     // Once a render exists the FILE leads, because that is what gets
     // published, and the toggle is there to check a rewrite before paying to
     // render it again.
-    const canGoLive = Platform.OS === "web" && !!design?.previewUrl;
+    // A capability, not a platform. It used to name the web, which is how
+    // the whole of Phase 11's selection went missing on a phone.
+    const canGoLive = !!design?.previewUrl;
+
+    // Resizable panes ARE a platform: see the divider below.
+    const webPanes = Platform.OS === "web";
     const showLive = canGoLive && (live || !design?.renderUrl);
 
     const stage = (
@@ -1098,12 +1106,23 @@ const DesignDetail = () => {
                 <View style={styles.desktop}>
                     <View style={styles.columns}>
                         <View style={[styles.leftPane, { width: panes.left }]}>{briefPanel}</View>
-                        <PaneDivider
-                            width={panes.left}
-                            side="left"
-                            onResize={(w) => resizePane("left", w, false)}
-                            onSettle={(w) => resizePane("left", w, true)}
-                        />
+                        {/* ── Web only, and deliberately ──────────────────
+                            `xl` is a width, not a platform: an iPad in
+                            landscape is 1024pt and takes this branch. The
+                            divider drives resizing with DOM pointer events
+                            and setPointerCapture, which do not exist in
+                            React Native — so on a tablet it would draw a
+                            grab handle that cannot be grabbed. Better to
+                            have no handle than a dead one; the panes keep
+                            their saved widths. */}
+                        {webPanes && (
+                            <PaneDivider
+                                width={panes.left}
+                                side="left"
+                                onResize={(w) => resizePane("left", w, false)}
+                                onSettle={(w) => resizePane("left", w, true)}
+                            />
+                        )}
                         <View style={styles.centerPane}>
                             {canGoLive && !!design?.renderUrl && (
                                 <View style={styles.sourceTabs}>
@@ -1127,12 +1146,14 @@ const DesignDetail = () => {
                             )}
                             {stage}
                         </View>
-                        <PaneDivider
-                            width={panes.right}
-                            side="right"
-                            onResize={(w) => resizePane("right", w, false)}
-                            onSettle={(w) => resizePane("right", w, true)}
-                        />
+                        {webPanes && (
+                            <PaneDivider
+                                width={panes.right}
+                                side="right"
+                                onResize={(w) => resizePane("right", w, false)}
+                                onSettle={(w) => resizePane("right", w, true)}
+                            />
+                        )}
                         <View style={[styles.rightPane, { width: panes.right }]}>{sidePanel}</View>
                     </View>
                     {timeline}
