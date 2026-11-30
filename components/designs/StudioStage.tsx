@@ -271,8 +271,12 @@ const StudioStage: React.FC<StudioStageProps> = ({
                     itself, and the frame is 0×0 until onLayout has fired —
                     which left the iframe present in the DOM and invisible.
 
-                    Web only. 776 KB of JavaScript, and a React Native WebView
-                    has never been tried with it; a phone keeps the stills. */}
+                    Both platforms, since Phase 17b: an iframe on the web
+                    and a WebView on a phone, over the same URL and the same
+                    bridge. The WebView import is safe in the web bundle —
+                    react-native-webview's fallback is a component that says
+                    it is unsupported, not a module that throws, and `native`
+                    means it is never rendered there. */}
                 {liveActive && native ? (
                     <View style={styles.liveFill}>
                         {/* The same page the web shows in an iframe, in the
@@ -293,7 +297,19 @@ const StudioStage: React.FC<StudioStageProps> = ({
                             // behind it while 776 KB of player loads reads
                             // as a broken page.
                             style={styles.liveWeb}
-                            onLoadEnd={() => postToPlayer("hello")}
+                            // Everything the film needs to agree with the
+                            // studio it just appeared inside. `hello` alone
+                            // left a design opened at 00:03 playing from
+                            // zero, and a selected element with no ring:
+                            // the seek and highlight effects only fire on a
+                            // CHANGE, and the open is not one.
+                            onLoadEnd={() => {
+                                postToPlayer("hello");
+                                if (positionMs > 0) postToPlayer("seek", positionMs);
+                                if (selection?.elementId) {
+                                    postToPlayer("highlight", undefined, selection.elementId);
+                                }
+                            }}
                             onMessage={(e) => onPlayerMessage(e.nativeEvent.data)}
                         />
                     </View>

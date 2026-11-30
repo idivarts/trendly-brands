@@ -1063,6 +1063,31 @@ const DesignDetail = () => {
         />
     );
 
+    // ── Live or the rendered file ───────────────────────────────────────
+    // Lifted out of the desktop column because the phone needs it too, and
+    // did not have it: `live` starts false, so `showLive` is false for any
+    // design that has been rendered — and with the toggle only in the xl
+    // branch, a phone could not reach the live film at all. Which is the
+    // whole of Phase 17b, unreachable by the users it was built for.
+    const sourceTabs = canGoLive && !!design?.renderUrl && (
+        <View style={styles.sourceTabs}>
+            {[
+                { on: showLive, label: "Live", v: true },
+                { on: !showLive, label: "Rendered film", v: false },
+            ].map((t) => (
+                <Pressable
+                    key={t.label}
+                    onPress={() => setLive(t.v)}
+                    style={[styles.sourceTab, t.on && styles.sourceTabOn]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: t.on }}
+                >
+                    <Text style={[styles.sourceLabel, t.on && styles.sourceLabelOn]}>{t.label}</Text>
+                </Pressable>
+            ))}
+        </View>
+    );
+
     const sidePanel = (
         <StudioSidePanel
             scenes={scenes}
@@ -1124,26 +1149,7 @@ const DesignDetail = () => {
                             />
                         )}
                         <View style={styles.centerPane}>
-                            {canGoLive && !!design?.renderUrl && (
-                                <View style={styles.sourceTabs}>
-                                    {[
-                                        { on: showLive, label: "Live", v: true },
-                                        { on: !showLive, label: "Rendered film", v: false },
-                                    ].map((t) => (
-                                        <Pressable
-                                            key={t.label}
-                                            onPress={() => setLive(t.v)}
-                                            style={[styles.sourceTab, t.on && styles.sourceTabOn]}
-                                            accessibilityRole="tab"
-                                            accessibilityState={{ selected: t.on }}
-                                        >
-                                            <Text style={[styles.sourceLabel, t.on && styles.sourceLabelOn]}>
-                                                {t.label}
-                                            </Text>
-                                        </Pressable>
-                                    ))}
-                                </View>
-                            )}
+                            {sourceTabs}
                             {stage}
                         </View>
                         {webPanes && (
@@ -1178,6 +1184,7 @@ const DesignDetail = () => {
                             </Pressable>
                         ))}
                     </View>
+                    {pane === "stage" && sourceTabs}
                     <View style={styles.mobileBody}>
                         {pane === "brief" ? briefPanel : pane === "layers" ? sidePanel : stage}
                     </View>
