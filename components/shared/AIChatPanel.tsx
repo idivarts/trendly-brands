@@ -16,6 +16,7 @@ import {
     faChevronLeft,
     faChevronRight,
     faClockRotateLeft,
+    faFilm,
     faImage,
     faLock,
     faPaperPlane,
@@ -46,6 +47,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fs, IS_MOBILE_TYPE, lh } from "@/constants/Typography";
+import { uploadPickedMedia } from "@/hooks/use-studio-upload";
+import { useBrandContext } from "@/contexts/brand-context.provider";
 
 // Readable column width for the conversation in the wide (split) layout — the
 // chat doesn't stretch full-bleed; messages + composer sit in a centered column.
@@ -543,14 +546,48 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const [input, setInput] = useState("");
     const listRef = useRef<FlatList>(null);
     const { uploadFileUri } = useAWSContext();
+    // Needed only for a video: it is filed against the brand's media library,
+    // which is what gives it an id and an ingest.
+    const { selectedBrand } = useBrandContext();
+    const brandId = selectedBrand?.id;
 
     // Pending attachments for the next message: picked locally, uploaded to S3,
     // shown as chips until the message is sent. Send is blocked while uploading.
-    type PendingImage = { key: string; uri: string; url?: string; uploading: boolean; failed?: boolean };
+    //
+    // ── Two kinds, two destinations ──────────────────────────────────────
+    // An image rides on the message as a URL, because the model can look at
+    // it. A video cannot be looked at: it goes to the brand's media library
+    // instead, whose confirm step starts the ingest (probe, stills,
+    // transcript, shot list) — and the message carries the ASSET ID as a
+    // focus, so the model reads what was learned with get_footage. Sending
+    // a video URL to a multimodal model gets nothing at all.
+    type PendingImage = {
+        key: string;
+        uri: string;
+        url?: string;
+        uploading: boolean;
+        failed?: boolean;
+        /** Set for a video: the media-library id get_footage takes. */
+        assetId?: string;
+        kind: "image" | "video";
+    };
     const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
     const uploadingImages = pendingImages.some((p) => p.uploading);
     const readyImageUrls = useMemo(
-        () => pendingImages.filter((p) => p.url).map((p) => p.url as string),
+        () => pendingImages.filter((p) => p.kind === "image" && p.url).map((p) => p.url as string),
+        [pendingImages]
+    );
+    // Attached videos become focus items at send time, beside whatever the
+    // host was already focused on.
+    const footageFocus: Focus[] = useMemo(
+        () =>
+            pendingImages
+                .filter((p) => p.kind === "video" && p.assetId)
+                .map((p) => ({
+                    id: `footage-${p.assetId}`,
+                    focusText: "Attached video",
+                    focusArea: { type: "footage", assetId: p.assetId as string } as const,
+                })),
         [pendingImages]
     );
 
@@ -560,11 +597,29 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const handleAttach = useCallback(async () => {
         if (readOnly || tokensExhausted || busy) return;
         try {
-            const picked = await pickMedia("image");
+            const picked = await pickMedia("all");
             if (!picked) return;
+            const kind = picked.type === "video" ? "video" : "image";
             const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-            setPendingImages((prev) => [...prev, { key, uri: picked.uri, uploading: true }]);
+            setPendingImages((prev) => [...prev, { key, uri: picked.uri, uploading: true, kind }]);
             try {
+                if (kind === "video") {
+                    // Into the media library, not the generic attachment
+                    // bucket: the confirm step inside this is what starts the
+                    // ingest, and an upload that skips it leaves footage
+                    // nothing can answer questions about.
+                    if (!brandId) throw new Error("no brand");
+                    const up = await uploadPickedMedia(picked, brandId);
+                    if (!up.mediaId) throw new Error("no media id");
+                    setPendingImages((prev) =>
+                        prev.map((p) =>
+                            p.key === key
+                                ? { ...p, url: up.url, assetId: up.mediaId, uploading: false }
+                                : p
+                        )
+                    );
+                    return;
+                }
                 const uploaded = await uploadFileUri({
                     id: picked.assetId ?? picked.uri,
                     localUri: picked.uri,
@@ -582,7 +637,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         } catch {
             // picker error — ignore
         }
-    }, [readOnly, tokensExhausted, busy, uploadFileUri]);
+    }, [readOnly, tokensExhausted, busy, uploadFileUri, brandId]);
 
     const removePendingImage = useCallback((key: string) => {
         setPendingImages((prev) => prev.filter((p) => p.key !== key));
@@ -644,7 +699,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const handleSend = () => {
         const trimmed = input.trim();
         if (readOnly || tokensExhausted || isStreaming || busy || uploadingImages) return;
-        if (!trimmed && readyImageUrls.length === 0) return;
+        if (!trimmed && readyImageUrls.length === 0 && footageFocus.length === 0) return;
         // Starting a brand-new conversation (e.g. from the hero/starter) requires
         // an async createThread round-trip before streaming begins. Flip on the
         // loader now so the user leaves the starter immediately instead of sitting
@@ -654,7 +709,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         if (startingNew) setStartingConversation(true);
         sendMessage(
             trimmed,
-            focusItems,
+            [...focusItems, ...footageFocus],
             selectedModel,
             readyImageUrls.length > 0 ? readyImageUrls : undefined,
             getLiveContent?.()
@@ -671,7 +726,10 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     };
 
     const canSend =
-        !isStreaming && !busy && !uploadingImages && (!!input.trim() || readyImageUrls.length > 0);
+        !isStreaming &&
+        !busy &&
+        !uploadingImages &&
+        (!!input.trim() || readyImageUrls.length > 0 || footageFocus.length > 0);
 
     // ── History view helpers ─────────────────────────────────────────────────
     useEffect(() => {
@@ -818,7 +876,17 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                 >
                     {pendingImages.map((p) => (
                         <View key={p.key} style={styles.attachChip}>
-                            <Image source={{ uri: p.uri }} style={styles.attachThumb} resizeMode="cover" />
+                            {/* A video has no thumbnail to show here — the
+                                picker hands back a file URI, not a poster —
+                                so it gets a film mark instead of an <Image>
+                                that would render as a blank square. */}
+                            {p.kind === "video" ? (
+                                <View style={[styles.attachThumb, styles.attachVideo]}>
+                                    <FontAwesomeIcon icon={faFilm} size={16} color={colors.primary} />
+                                </View>
+                            ) : (
+                                <Image source={{ uri: p.uri }} style={styles.attachThumb} resizeMode="cover" />
+                            )}
                             {p.uploading && (
                                 <View style={styles.attachOverlay}>
                                     <ActivityIndicator size="small" color={colors.onPrimary} />
@@ -1585,6 +1653,13 @@ function useStyles(
                 sendBtnPressed: { opacity: 0.75 },
                 sendBtnDisabled: { opacity: 0.4, shadowOpacity: 0, elevation: 0 },
                 // ── Attach button + pending image chips ──────────────────────
+                // A video chip: the same square as a photo's, tinted, with a
+                // film mark in it.
+                attachVideo: {
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: colors.tag,
+                },
                 attachBtn: {
                     width: 40,
                     height: 40,

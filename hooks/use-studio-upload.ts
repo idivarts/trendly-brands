@@ -22,7 +22,7 @@
  * nothing knows about.
  */
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
-import { pickMedia } from "@/shared-libs/utils/media-picker";
+import { pickMedia, type PickedAsset } from "@/shared-libs/utils/media-picker";
 import { useCallback, useState } from "react";
 
 export interface UploadedMedia {
@@ -64,56 +64,7 @@ export function useStudioUpload(
             setError(null);
 
             try {
-                const isVideo = picked.type === "video";
-                const endpoint = isVideo ? "videos" : "images";
-                const filename = `studio-${Date.now()}.${isVideo ? "mp4" : "jpg"}`;
-                const query = new URLSearchParams({
-                    filename,
-                    brandId,
-                    ...(contentId ? { contentId } : {}),
-                });
-
-                const presignRes = await HttpWrapper.fetch(
-                    `/s3/v1/${endpoint}?${query.toString()}`,
-                    { method: "POST" }
-                );
-                const presign = (await presignRes.json()) as {
-                    uploadUrl: string;
-                    imageUrl?: string;
-                    playUrl?: string;
-                    mediaId?: string;
-                };
-                const uploadUrl = presign.uploadUrl;
-                const url = presign.imageUrl || presign.playUrl || "";
-                if (!uploadUrl) throw new Error("no upload url");
-
-                const blob = await (await fetch(picked.uri)).blob();
-                await put(uploadUrl, blob, setProgress);
-
-                if (presign.mediaId) {
-                    // Dimensions are the one thing this side is trusted with:
-                    // it has the decoded file and S3 cannot say how long a
-                    // video is or how wide a photo is.
-                    await HttpWrapper.fetch(
-                        `/api/v2/brands/${brandId}/media/${presign.mediaId}/confirm`,
-                        {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                                width: picked.width,
-                                height: picked.height,
-                            }),
-                        }
-                    );
-                }
-
-                return {
-                    mediaId: presign.mediaId ?? "",
-                    url,
-                    kind: isVideo ? "video" : "image",
-                    width: picked.width,
-                    height: picked.height,
-                };
+                return await uploadPickedMedia(picked, brandId, contentId, setProgress);
             } catch {
                 setError("That upload didn't finish. Please try again.");
                 return null;
@@ -126,6 +77,77 @@ export function useStudioUpload(
     );
 
     return { uploading, progress, error, pickAndUpload };
+}
+
+/**
+ * Upload an already-picked file and file it in the brand's media library.
+ *
+ * Split out of the hook so a caller that does its own picking can still
+ * get the three steps right — the AI chat picks images and videos in one
+ * action and sends each down a different path, and a second copy of
+ * presign/PUT/confirm is how one of them quietly stops filing a row.
+ *
+ * ⚠️ Confirming a VIDEO is what starts its ingest, server side: the
+ * backend probes it, pulls stills, transcribes it and writes a shot list.
+ * An upload that skips confirm leaves a pending row and footage nothing
+ * can answer questions about.
+ */
+export async function uploadPickedMedia(
+    picked: PickedAsset,
+    brandId: string,
+    contentId?: string,
+    onProgress?: (p: number) => void
+): Promise<UploadedMedia> {
+    const isVideo = picked.type === "video";
+    const endpoint = isVideo ? "videos" : "images";
+    const filename = `studio-${Date.now()}.${isVideo ? "mp4" : "jpg"}`;
+    const query = new URLSearchParams({
+        filename,
+        brandId,
+        ...(contentId ? { contentId } : {}),
+    });
+
+    const presignRes = await HttpWrapper.fetch(
+        `/s3/v1/${endpoint}?${query.toString()}`,
+        { method: "POST" }
+    );
+    const presign = (await presignRes.json()) as {
+        uploadUrl: string;
+        imageUrl?: string;
+        playUrl?: string;
+        mediaId?: string;
+    };
+    const uploadUrl = presign.uploadUrl;
+    const url = presign.imageUrl || presign.playUrl || "";
+    if (!uploadUrl) throw new Error("no upload url");
+
+    const blob = await (await fetch(picked.uri)).blob();
+    await put(uploadUrl, blob, onProgress ?? (() => {}));
+
+    if (presign.mediaId) {
+        // Dimensions are the one thing this side is trusted with:
+        // it has the decoded file and S3 cannot say how long a
+        // video is or how wide a photo is.
+        await HttpWrapper.fetch(
+            `/api/v2/brands/${brandId}/media/${presign.mediaId}/confirm`,
+            {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    width: picked.width,
+                    height: picked.height,
+                }),
+            }
+        );
+    }
+
+    return {
+        mediaId: presign.mediaId ?? "",
+        url,
+        kind: isVideo ? "video" : "image",
+        width: picked.width,
+        height: picked.height,
+    };
 }
 
 /**
