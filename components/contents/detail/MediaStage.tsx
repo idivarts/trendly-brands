@@ -72,7 +72,7 @@ import { DesignPreview } from "./design-stage/use-design-preview";
 import MediaAssetPreview from "./MediaAssetPreview";
 import MediaLaneCards from "./MediaLaneCards";
 import Composer, { ComposerBrief } from "./composer/Composer";
-import { clearLabelFor, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
+import { clearLabelFor, laneIsReversible, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
 import { aspectError, canonicalSize, MEDIA_SPEC, parseAspectRatio, previewAspect } from "./media-spec";
 import DesignRenderBar, { DesignRenderChip, DesignRenderState } from "./DesignRenderBar";
 import { useDesignRender } from "./design-stage/use-design-render";
@@ -1129,11 +1129,16 @@ const MediaStage: React.FC<MediaStageProps> = ({
      * beside it. A v3 film is not edited here at all, so this branch has one
      * job — show what the post has, and offer the way back into the studio.
      *
-     * Three states, and the middle one is the one worth the words. A design
-     * is linked to the post the instant it is created, and the AI then takes
-     * a minute or more to write the film. Without a line for that minute the
-     * section is simply blank right after the user asked for a film, which
-     * reads as the request having failed.
+     * Two states, and the empty one is deliberately NOT a spinner. A design
+     * is linked to the post the instant it is created and may be written
+     * minutes later, or never — somebody who opens the studio, looks, and
+     * comes back has a linked design and no film. The post cannot see whether
+     * a job is running: nothing mirrors `authorStatus` here, and mirroring it
+     * would mean a write on every authoring transition instead of the one
+     * chokepoint this pointer has. So the post says what it KNOWS — there is
+     * a design and nothing in it yet — rather than animating a claim that
+     * work is in progress, which is a claim it cannot withdraw. The studio is
+     * where writing is watched, and this says so.
      */
     const renderV3Film = (ref: IContentDesignV3Ref) => {
         // The design's own canvas when it has one, because a film authored at
@@ -1166,18 +1171,31 @@ const MediaStage: React.FC<MediaStageProps> = ({
                         label="This post's film"
                     />
                 ) : (
-                    <View style={styles.generating} accessibilityLiveRegion="polite">
-                        <ActivityIndicator size="small" color={colors.primary} />
-                        <Text style={styles.generatingStep}>Writing your film…</Text>
+                    <View style={styles.generating}>
+                        <Text style={styles.generatingStep}>Nothing in it yet</Text>
                         <Text style={styles.generatingHint}>
-                            It lands on the post when it is ready. Open the studio to watch it
-                            being written, or keep going on the caption below.
+                            This post has a design and no film in it. Open the studio to say
+                            what it should be — it appears here as soon as it is written.
                         </Text>
                     </View>
                 )}
                 {!readOnly ? (
                     <View style={styles.laneActionRow}>
                         {openBtn(ref.previewUrl ? "Edit in Design Studio" : "Open Design Studio")}
+                        {/* Unlinking, not deleting. The film keeps existing in
+                            Design Studio — a design outlives the post it was
+                            made for, which is the whole point of v3's schema
+                            — so this takes it OFF the post rather than
+                            destroying work. The label says which. */}
+                        <Pressable
+                            style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+                            onPress={handleClear}
+                            accessibilityRole="button"
+                            accessibilityLabel="Take this design off the post"
+                        >
+                            <FontAwesomeIcon icon={faTrashCan} size={11} color={colors.textSecondary} />
+                            <Text style={styles.clearBtnText}>Take it off this post</Text>
+                        </Pressable>
                     </View>
                 ) : null}
             </>
@@ -1604,7 +1622,17 @@ const MediaStage: React.FC<MediaStageProps> = ({
      * work away, and "Clear" already says that honestly.
      */
     const laneControl = () => {
-        const reversible = !hasMedia && !designRef?.revisionId && !briefPending && !readOnly;
+        // Lifted into media-lane.ts and tested there: the rule is "has this
+        // content got anything in it", every kind of media has to be named,
+        // and forgetting one leaves the pills up beside media that exists.
+        const reversible = laneIsReversible({
+            hasMedia,
+            designRef,
+            designV3Ref,
+            compositionRef,
+            briefPending,
+            readOnly,
+        });
         if (!reversible) return null;
         const offered = lanesFor(contentType);
         if (offered.length < 2) return null;

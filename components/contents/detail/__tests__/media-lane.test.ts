@@ -6,7 +6,7 @@
  */
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
-import { clearLabelFor, lanesFor, resolveMediaLane } from "../media-lane";
+import { clearLabelFor, laneIsReversible, lanesFor, resolveMediaLane } from "../media-lane";
 import { previewAspect } from "../media-spec";
 
 const image: Attachment = { type: "image", imageUrl: "https://example.test/a.png" };
@@ -194,5 +194,54 @@ describe("resolveMediaLane — Design Studio v3", () => {
         expect(
             resolveMediaLane({ attachments: [{ type: "image", imageUrl: "u" } as never] })
         ).toBe("upload");
+    });
+});
+
+describe("laneIsReversible", () => {
+    const v2Design = {
+        revisionId: "r1",
+        docType: "video" as const,
+        width: 1080,
+        height: 1920,
+        slideCount: 1,
+        updatedAt: 1,
+    };
+
+    it("lets an empty post change its mind", () => {
+        expect(laneIsReversible({ hasMedia: false })).toBe(true);
+    });
+
+    it("is a fact, not a preference, once there is work in the post", () => {
+        expect(laneIsReversible({ hasMedia: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, briefPending: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, readOnly: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, designRef: v2Design })).toBe(false);
+    });
+
+    // The one that bit. An unrendered v3 film has NO attachments, so an
+    // attachment count reads a whole film as an empty post and leaves "Upload
+    // your own" live beside it. The upload then lands on `attachments` — what
+    // the publish pipeline reads — while the stage goes on showing the film,
+    // so the post publishes a file the page never showed.
+    it("counts a v3 film, which has no attachments until it is rendered", () => {
+        expect(laneIsReversible({ hasMedia: false, designV3Ref: { designId: "d1" } })).toBe(false);
+        expect(
+            laneIsReversible({ hasMedia: false, designV3Ref: { designId: "d1", previewUrl: "p" } })
+        ).toBe(false);
+    });
+
+    it("counts a timeline with clips on it, and ignores an empty one", () => {
+        expect(
+            laneIsReversible({
+                hasMedia: false,
+                compositionRef: { revisionId: "c1", clipCount: 2 } as never,
+            })
+        ).toBe(false);
+        expect(
+            laneIsReversible({
+                hasMedia: false,
+                compositionRef: { revisionId: "c1", clipCount: 0 } as never,
+            })
+        ).toBe(true);
     });
 });
