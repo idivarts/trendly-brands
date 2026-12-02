@@ -1008,6 +1008,7 @@ const DesignDetail = () => {
         <StudioBriefPanel
             brief={brief}
             renderUrl={design?.renderUrl}
+            previewUrl={design?.previewUrl}
             onBriefChange={(t) => {
                 briefRef.current = t;
                 setBrief(t);

@@ -29,6 +29,8 @@ import { useAWSContext } from "@/shared-libs/contexts/aws-context.provider";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
 import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+import DesignFilmFrame from "@/components/designs/DesignFilmFrame";
 import { pickMedia, pickMediaMulti, PickedAsset } from "@/shared-libs/utils/media-picker";
 import AssetPreviewModal from "@/shared-uis/components/carousel/asset-preview-modal";
 import Colors from "@/shared-uis/constants/Colors";
@@ -137,6 +139,16 @@ interface MediaStageProps {
     /** Pointer to the current design revision, when the design lane owns the media. */
     designRef?: IContentDesignRef;
     /**
+     * Pointer to this post's Design Studio v3 film, when it has one.
+     *
+     * The film is not edited here at all — "Design with AI" hands the whole
+     * job to the studio, which is a screen of its own with the brief, the
+     * timeline and the chat in it. What this pointer buys is the other half:
+     * the post SHOWS the film it has, so a user who writes one and comes back
+     * sees their media rather than an empty section.
+     */
+    designV3Ref?: IContentDesignV3Ref;
+    /**
      * Pointer to the authored timeline, when there is one. Needed here for the
      * render bar alone: a composition wins over a design when the backend
      * resolves what to render, so the chip and the progress have to follow the
@@ -182,6 +194,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
     onAttachmentsChange,
     source,
     designRef,
+    designV3Ref,
     compositionRef,
     designPreview,
     onOpenDesign,
@@ -334,8 +347,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
     // The lane the data says owns this media, and the one the user just picked
     // (before any media exists to prove it). Resolved always wins.
     const resolvedLane = useMemo(
-        () => resolveMediaLane({ designRef, compositionRef, attachments, source }),
-        [designRef, compositionRef, attachments, source]
+        () => resolveMediaLane({ designRef, designV3Ref, compositionRef, attachments, source }),
+        [designRef, designV3Ref, compositionRef, attachments, source]
     );
     const [pickedLane, setPickedLane] = useState<MediaLane | null>(null);
     const lane = resolvedLane ?? pickedLane;
@@ -797,18 +810,30 @@ const MediaStage: React.FC<MediaStageProps> = ({
             // then take is a separate, finer-grained event on the composer —
             // this one only says AI-made versus their own file.
             track("content_media_lane_picked", { lane: next });
+            // ── "Design with AI" leaves this page ────────────────────────
+            // It used to open a composer in place, on the reasoning that a
+            // brief belongs beside the caption it describes. That held while
+            // a design was one HTML document. Design Studio v3 is a film: a
+            // brief, a scene timeline, a layer tree, an inspector and a chat
+            // that edits one element at a time. None of that fits in a
+            // section of a form, and half of it reimplemented here would be
+            // a second, worse studio.
+            //
+            // So the post hands the whole job over and shows the result.
+            // `pickedLane` is deliberately NOT set: we are navigating away,
+            // and if that fails the chooser is the honest thing to be looking
+            // at rather than an empty design lane.
+            if (next === "design") {
+                onOpenDesign();
+                return;
+            }
             setPickedLane(next);
-            // "design" used to jump straight to the full-bleed Studio. It now
-            // opens the composer in place: the brief is the thing being written,
-            // and writing it beside the caption and the hashtags beats losing
-            // the whole page to an empty canvas with a prompt box on it.
-            if (next === "design") return;
             if (next === "upload") {
                 const added = await handleUpload();
                 if (!added) setPickedLane((cur) => (cur === "upload" ? null : cur));
             }
         },
-        [handleUpload]
+        [handleUpload, onOpenDesign]
     );
 
     const removeAt = useCallback(
@@ -1096,7 +1121,75 @@ const MediaStage: React.FC<MediaStageProps> = ({
         </View>
     );
 
+    /**
+     * This post's Design Studio v3 film.
+     *
+     * Everything below in `renderDesignLane` is v2: a single HTML revision
+     * previewed in a frame on this page, with a render bar and a composer
+     * beside it. A v3 film is not edited here at all, so this branch has one
+     * job — show what the post has, and offer the way back into the studio.
+     *
+     * Three states, and the middle one is the one worth the words. A design
+     * is linked to the post the instant it is created, and the AI then takes
+     * a minute or more to write the film. Without a line for that minute the
+     * section is simply blank right after the user asked for a film, which
+     * reads as the request having failed.
+     */
+    const renderV3Film = (ref: IContentDesignV3Ref) => {
+        // The design's own canvas when it has one, because a film authored at
+        // 16:9 inside a 9:16 box is letterboxed twice. Falls back to the
+        // content type's ratio, which is what the design was created at.
+        const aspect =
+            ref.width && ref.height ? ref.width / ref.height : previewAspect(contentType);
+        const w = Math.max(Math.min(stageWidth || MAX_PREVIEW_H * aspect, MAX_PREVIEW_H * aspect), 0);
+        const h = aspect > 0 ? w / aspect : 0;
+
+        const openBtn = (label: string) => (
+            <Pressable
+                style={({ pressed }) => [styles.laneBtn, pressed && styles.pressed]}
+                onPress={onOpenDesign}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+            >
+                <FontAwesomeIcon icon={faWandMagicSparkles} size={12} color={colors.primary} />
+                <Text style={styles.laneBtnText}>{label}</Text>
+            </Pressable>
+        );
+
+        return (
+            <>
+                {ref.previewUrl && w > 0 && h > 0 ? (
+                    <DesignFilmFrame
+                        previewUrl={ref.previewUrl}
+                        width={w}
+                        height={h}
+                        label="This post's film"
+                    />
+                ) : (
+                    <View style={styles.generating} accessibilityLiveRegion="polite">
+                        <ActivityIndicator size="small" color={colors.primary} />
+                        <Text style={styles.generatingStep}>Writing your film…</Text>
+                        <Text style={styles.generatingHint}>
+                            It lands on the post when it is ready. Open the studio to watch it
+                            being written, or keep going on the caption below.
+                        </Text>
+                    </View>
+                )}
+                {!readOnly ? (
+                    <View style={styles.laneActionRow}>
+                        {openBtn(ref.previewUrl ? "Edit in Design Studio" : "Open Design Studio")}
+                    </View>
+                ) : null}
+            </>
+        );
+    };
+
     const renderDesignLane = () => {
+        // A v3 film owns the lane outright. Nothing below applies to it: the
+        // canvas, the render bar and the composer are all v2 machinery for a
+        // design that lives under this content, and a v3 design does not.
+        if (designV3Ref?.designId) return renderV3Film(designV3Ref);
+
         // Prefer the live canvas: it is correct before AND after a render, and it
         // is the only way to see a design that hasn't been exported yet.
 

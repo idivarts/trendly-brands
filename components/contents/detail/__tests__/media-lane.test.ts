@@ -160,3 +160,39 @@ describe("a timeline is media", () => {
         ).toBeNull();
     });
 });
+
+describe("resolveMediaLane — Design Studio v3", () => {
+    const none = { attachments: [] };
+
+    it("reads a v3 film as the design lane", () => {
+        expect(
+            resolveMediaLane({ ...none, designV3Ref: { designId: "d1", previewUrl: "p" } })
+        ).toBe("design");
+    });
+
+    it("claims the lane on the id alone, before the film has been written", () => {
+        // The design is linked the moment it is created and the AI takes a
+        // minute to write it. Requiring a player here reads that minute as
+        // "no media" and offers the lane chooser to a user who has just
+        // chosen — asking them how to make the media they are already making.
+        expect(resolveMediaLane({ ...none, designV3Ref: { designId: "d1" } })).toBe("design");
+    });
+
+    it("prefers a v3 film over leftover v2 pointers", () => {
+        // A post can carry both: v2 made the first design, v3 made the one
+        // that replaced it. The v3 film is the one the studio can still open.
+        expect(
+            resolveMediaLane({
+                attachments: [],
+                designV3Ref: { designId: "v3" },
+                designRef: { revisionId: "v2", docType: "video", width: 1080, height: 1920, slideCount: 1, updatedAt: 1 },
+            })
+        ).toBe("design");
+    });
+
+    it("still reads an upload when there is no film of either kind", () => {
+        expect(
+            resolveMediaLane({ attachments: [{ type: "image", imageUrl: "u" } as never] })
+        ).toBe("upload");
+    });
+});

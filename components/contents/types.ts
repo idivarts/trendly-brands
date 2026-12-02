@@ -3,6 +3,7 @@ import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attach
 import { Platform } from "@/shared-libs/firestore/trendly-pro/constants/platform";
 import { IContentPublishResult, IImageGeneration, IPlatformOptions, IViralityScore } from "@/shared-libs/firestore/trendly-pro/models/contents";
 import { IContentAudio, IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
 // Type-only: media-lane pulls in MEDIA_SPEC, which transitively imports this
 // file. `import type` is erased, so this adds no runtime import cycle.
@@ -125,6 +126,12 @@ export interface ContentItem extends CalendarItem {
      * content predates timelines".
      */
     compositionRef?: IContentCompositionRef;
+    /**
+     * Pointer to this post's Design Studio v3 film. Unrelated to the two
+     * above: those point at revisions stored UNDER the content, while a v3
+     * design is its own document that merely carries this content's id.
+     */
+    designV3Ref?: IContentDesignV3Ref;
     audio?: IContentAudio;
     /** Target connected accounts for publish / schedule (Phase 4). */
     destinations?: SocialDestination[];

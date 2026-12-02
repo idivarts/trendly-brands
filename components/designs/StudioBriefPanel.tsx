@@ -32,6 +32,8 @@ export interface StudioBriefPanelProps {
     brief: string;
     /** The finished film, once there is one. */
     renderUrl?: string;
+    /** The player page, once the film has been written. */
+    previewUrl?: string;
     onBriefChange: (text: string) => void;
     status: DesignStatus;
     gate: DesignGate;
@@ -75,6 +77,7 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
     chat,
     brief,
     renderUrl,
+    previewUrl,
     onBriefChange,
     status,
     gate,
@@ -264,14 +267,24 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
                             </View>
                         )}
 
-                        {/* Where the finished film lands. One line, not two:
-                            before it is rendered this says where it will go,
-                            after it says where it went. */}
+                        {/* Where the film lands. One line, not three: it
+                            says where the film is now, and the three answers
+                            are genuinely different places to be.
+
+                            The middle one is the one that used to be wrong.
+                            It said only that the EXPORT would land on the
+                            post, which was true while a post could show
+                            nothing but a rendered file. The post now plays
+                            the film as written — so a user told to render
+                            before their post has media was being told to
+                            spend money for something they already had. */}
                         {linkedToContent && (
                             <Text style={styles.note}>
                                 {renderUrl
                                     ? "Added to the linked post."
-                                    : "Linked to a post — the export lands on it."}
+                                    : previewUrl
+                                      ? "Playing on the linked post — the export lands there too."
+                                      : "Linked to a post — it appears there as soon as it is written."}
                             </Text>
                         )}
 

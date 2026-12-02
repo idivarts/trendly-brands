@@ -22,6 +22,7 @@
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
 import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import { ContentType } from "@/components/content-calendar/types";
 import { MEDIA_SPEC } from "./media-spec";
 
@@ -32,6 +33,12 @@ export type MediaSource = "ai" | "ai-image" | "upload" | "canva";
 
 export interface ResolveLaneArgs {
     designRef?: IContentDesignRef;
+    /**
+     * Pointer to a Design Studio v3 film. Checked FIRST, because it is the
+     * only one of the three that is still being written to — the other two
+     * describe designs made by surfaces that no longer exist.
+     */
+    designV3Ref?: IContentDesignV3Ref;
     /**
      * Pointer to an authored timeline. A content can have one with NO design —
      * a generated clip, or a cut of uploaded footage — and that is a whole
@@ -62,9 +69,18 @@ export interface ResolveLaneArgs {
  */
 export function resolveMediaLane({
     designRef,
+    designV3Ref,
     compositionRef,
     attachments,
 }: ResolveLaneArgs): MediaLane | null {
+    // A v3 film first, and on the id alone — not on having a player.
+    //
+    // A design is linked to the post the moment it is created, and the AI
+    // then takes a minute to write the film. Requiring a previewUrl here
+    // would read that minute as "no media on this post" and offer the lane
+    // chooser again: a user who just pressed Design with AI, came back, and
+    // is being asked to choose how to make the media they are already making.
+    if (designV3Ref?.designId) return "design";
     if (designRef?.revisionId) return "design";
     // A timeline with clips on it IS the media, even with no design: a
     // generated clip or a cut of footage is a whole video. It resolves to the
