@@ -19,6 +19,7 @@
 export type FocusAreaType =
     | "design-element"
     | "film-element"
+    | "footage"
     | "strategy-snippet"
     | "calendar-content"
     | "content"
@@ -65,6 +66,23 @@ export interface FilmElementFocusArea {
     text?: string;
 }
 
+/**
+ * A video the user attached to the message.
+ *
+ * ── Why an attachment is a focus and not an image ────────────────────────
+ * Images ride on the message as URLs because a multimodal model can look
+ * at them. A video it cannot: handing over a URL gets nothing, and handing
+ * over frames would be a dozen images a turn. What exists instead is the
+ * ingest — duration, transcript and a shot list of what is on screen and
+ * when — which the model reads with get_footage, by id. So the thing that
+ * travels is the id.
+ */
+export interface FootageFocusArea {
+    type: "footage";
+    /** The media-library asset id, which is what get_footage takes. */
+    assetId: string;
+}
+
 /** A selected passage in a strategy document (offset-anchored). */
 export interface StrategySnippetFocusArea {
     type: "strategy-snippet";
@@ -103,6 +121,7 @@ export interface CommentFocusArea {
 export type FocusArea =
     | DesignElementFocusArea
     | FilmElementFocusArea
+    | FootageFocusArea
     | StrategySnippetFocusArea
     | CalendarContentFocusArea
     | ContentFocusArea
@@ -140,6 +159,11 @@ export function describeFocusArea(area: FocusArea): string {
             const reads = area.text?.trim() ? `, which reads: "${clip(area.text)}"` : "";
             return `a design element (id: ${area.elementId})${where} of content ${area.contentId}${reads}`;
         }
+        case "footage":
+            // Long on purpose, and mirrored in the backend's AIFocusArea:
+            // told only "a video", a model asks the user to describe their
+            // own upload. The id plus the verb is what stops that.
+            return `a video the user ATTACHED to this message (assetId ${area.assetId}). You cannot see it, but it has been analysed: call get_footage to read its length, its transcript and a shot list saying what is on screen and when. Do that before answering anything about it, and never ask the user to describe it`;
         case "strategy-snippet":
             return `a passage in strategy ${area.strategyId}: "${clip(area.snippet)}"`;
         case "calendar-content": {
