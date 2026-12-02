@@ -106,11 +106,11 @@ describe("design render gating", () => {
     const img: Attachment = { type: "image", imageUrl: "https://x/a.jpg" };
     const i = { caption: "Hi", title: "T", hashtags: "", contentFormat: "post" as const };
 
-    it("blocks an unrendered design with design-specific copy", () => {
+    it("blocks an unrendered film with film-specific copy", () => {
         const g = contentPublishGates({ ...i, attachments: [], designRenderState: "never" });
         expect(g).toHaveLength(1);
         expect(g[0].section).toBe("media");
-        expect(g[0].message).toMatch(/render your design/i);
+        expect(g[0].message).toMatch(/render your film/i);
         // Not the generic "add an image", which would send them to an upload
         // button they don't need.
         expect(g[0].message).not.toMatch(/add an image/i);

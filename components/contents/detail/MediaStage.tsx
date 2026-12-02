@@ -27,8 +27,6 @@ import { useBreakpoints } from "@/hooks";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useAWSContext } from "@/shared-libs/contexts/aws-context.provider";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
-import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
-import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
 import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import DesignFilmFrame from "@/components/designs/DesignFilmFrame";
 import { pickMedia, pickMediaMulti, PickedAsset } from "@/shared-libs/utils/media-picker";
@@ -39,8 +37,6 @@ import {
     faChevronLeft,
     faChevronRight,
     faImage,
-    faFilm,
-    faPen,
     faPhotoFilm,
     faPlay,
     faPlus,
@@ -67,66 +63,14 @@ import {
 import { AssetKind, IAsset } from "@/shared-libs/firestore/trendly-pro/models/asset";
 import { recordAsset } from "@/hooks/use-asset-library";
 import AssetsPanel from "./AssetsPanel";
-import DesignFrame from "./design-stage/DesignFrame";
-import { DesignPreview } from "./design-stage/use-design-preview";
 import MediaAssetPreview from "./MediaAssetPreview";
 import MediaLaneCards from "./MediaLaneCards";
-import Composer, { ComposerBrief } from "./composer/Composer";
 import { clearLabelFor, laneIsReversible, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
-import { aspectError, canonicalSize, MEDIA_SPEC, parseAspectRatio, previewAspect } from "./media-spec";
-import DesignRenderBar, { DesignRenderChip, DesignRenderState } from "./DesignRenderBar";
-import { useDesignRender } from "./design-stage/use-design-render";
-import { useContentComposition } from "./design-stage/use-content-composition";
-import { useFootageAsset } from "./design-stage/use-footage-asset";
-import {
-    appendClip,
-    clipFromAsset,
-    findClip,
-    newClipId,
-    patchFootage,
-} from "./design-stage/composition-edits";
-import { durationOptionsFor, secondsOf, useMediaModels } from "@/hooks/use-media-models";
-import {
-    Composition,
-    GenVideoClipSource,
-    tracksOfKind,
-} from "@/shared-libs/design/composition-runtime";
-import { HttpError, HttpWrapper } from "@/shared-libs/utils/http-wrapper";
-import Toaster from "@/shared-uis/components/toaster/Toaster";
-import { COMPOSITION_FPS } from "./design-stage/use-content-composition";
-import { DesignFrameHandle } from "./design-stage/bridge";
+import { aspectError, MEDIA_SPEC, parseAspectRatio, previewAspect } from "./media-spec";
 import { track } from "@/shared-libs/utils/analytics";
 
 /** Tallest a preview may get, so a 9:16 design doesn't push the page apart. */
 const MAX_PREVIEW_H = 420;
-
-/**
- * How long to wait for a video to be READ before handing the cut to the AI
- * anyway.
- *
- * Ingest normally takes a minute or two — the render worker measures the file
- * and samples frames, then the backend transcribes and describes them. Three
- * minutes is comfortably past that without being a wait anybody sits through on
- * purpose, and the AI is still useful on a video it cannot read as long as it
- * is told so.
- */
-const READ_TIMEOUT_MS = 3 * 60 * 1000;
-
-/**
- * The resolution to ask a video model for.
- *
- * The highest it offers, because the generation is charged per SECOND and not
- * per pixel — asking for less saves nothing and gives the user a softer clip to
- * publish. Falls through to whatever the model lists when it is something we
- * have not seen.
- */
-function preferredResolution(resolutions?: string[]): string | undefined {
-    if (!resolutions?.length) return undefined;
-    for (const want of ["1080p", "720p", "540p"]) {
-        if (resolutions.includes(want)) return want;
-    }
-    return resolutions[0];
-}
 
 interface MediaStageProps {
     contentType: ContentType;
@@ -136,8 +80,6 @@ interface MediaStageProps {
     onAttachmentsChange: (next: Attachment[]) => void;
     /** Authoritative lane record from the content doc. */
     source?: MediaSource;
-    /** Pointer to the current design revision, when the design lane owns the media. */
-    designRef?: IContentDesignRef;
     /**
      * Pointer to this post's Design Studio v3 film, when it has one.
      *
@@ -148,33 +90,9 @@ interface MediaStageProps {
      * sees their media rather than an empty section.
      */
     designV3Ref?: IContentDesignV3Ref;
-    /**
-     * Pointer to the authored timeline, when there is one. Needed here for the
-     * render bar alone: a composition wins over a design when the backend
-     * resolves what to render, so the chip and the progress have to follow the
-     * composition's revision or they describe media nobody is making.
-     */
-    compositionRef?: IContentCompositionRef;
-    /** Live HTML of that revision, for previewing a canvas that isn't rendered yet. */
-    designPreview?: DesignPreview | null;
-    /** Open the Design Studio — to edit an existing design on the full canvas. */
+    /** Open Design Studio on this post's film, creating one if it has none. */
     onOpenDesign: () => void;
-    /**
-     * Send the composer's brief to the AI. Starting a design no longer means
-     * leaving the page: the brief is collected here, beside the caption it
-     * belongs with, and only the finished canvas is worth a takeover.
-     */
-    onSubmitBrief?: (brief: ComposerBrief) => void;
-    /** A brief is with the AI and no design has landed yet. */
-    briefPending?: boolean;
-    /** What the user asked for, echoed back while they wait. */
-    briefText?: string | null;
-    /**
-     * The live step the AI is on, pushed by the backend as it calls each tool.
-     * Empty between steps — fall back to generic copy rather than blanking.
-     */
-    briefStatus?: string;
-    /** Clear the media (and the design pointer) back to the empty state. */
+    /** Clear the media (and unlink the film) back to the empty state. */
     onClearMedia: () => void;
     /** When true the media is read-only (content is scheduled or posted). */
     readOnly?: boolean;
@@ -193,15 +111,8 @@ const MediaStage: React.FC<MediaStageProps> = ({
     attachments,
     onAttachmentsChange,
     source,
-    designRef,
     designV3Ref,
-    compositionRef,
-    designPreview,
     onOpenDesign,
-    onSubmitBrief,
-    briefPending = false,
-    briefText,
-    briefStatus,
     onClearMedia,
     readOnly = false,
 }) => {
@@ -232,123 +143,12 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     const hasMedia = attachments.length > 0;
 
-    // The design is passed so the hook can derive the implicit one-clip timeline
-    // every video already has: appending a generated clip to a content that has
-    // a design has to put the design FIRST, not replace it.
-    const timelineDesign = useMemo(
-        () =>
-            designRef?.revisionId && designPreview?.docType === "video"
-                ? {
-                      revisionId: designRef.revisionId,
-                      width: designPreview.width,
-                      height: designPreview.height,
-                      durationMs: designPreview.durationMs ?? 0,
-                  }
-                : null,
-        [
-            designRef?.revisionId,
-            designPreview?.docType,
-            designPreview?.width,
-            designPreview?.height,
-            designPreview?.durationMs,
-        ]
-    );
-    const timeline = useContentComposition(contentId, compositionRef, timelineDesign);
-
-    /**
-     * What the generated clips on this timeline are doing.
-     *
-     * A generated clip is written to the timeline BEFORE its job is submitted,
-     * so the finished url has a clip to land on (startGeneratedClip explains
-     * why that order). The ordering is right; what it cost is this page, which
-     * from the moment the button was pressed described a finished video that
-     * did not exist yet — for the several minutes the job ran. `url` is the
-     * difference between the two, and it is the same signal the Studio's strip
-     * and ClipPreview have keyed off all along. The content page simply never
-     * looked.
-     *
-     * `soleUrl` is set only when the whole timeline IS that one landed clip.
-     * Several clips become one video only once they are rendered together, so
-     * playing the first of them here would show a fragment and present it as
-     * the post.
-     */
-    const genVideo = useMemo(() => {
-        // The VIDEO track only. Counting every track would let a soundtrack or
-        // an overlay make `clips.length` 2 and quietly drop the preview back to
-        // the summary card — a clip is no less the whole video for having music
-        // under it.
-        const clips = (timeline.composition ? tracksOfKind(timeline.composition, "video") : [])
-            .flatMap((t) => t.clips ?? []);
-        const gen = clips.filter((c) => c.source?.kind === "genvideo");
-        const pending = gen.filter((c) => !(c.source as GenVideoClipSource).url).length;
-        const first = gen[0]?.source as GenVideoClipSource | undefined;
-        return {
-            pending,
-            soleUrl: clips.length === 1 && gen.length === 1 ? first?.url : undefined,
-        };
-    }, [timeline.composition]);
-
-    /**
-     * Has what is on screen been turned into a publishable asset?
-     *
-     * `renderUrl` is written onto the REVISION when it is rendered, and the
-     * content's pointer names the current one — so an empty renderUrl means
-     * this exact version has never been exported, even when the content still
-     * carries attachments captured from an earlier one. That second case
-     * ("stale") is the one worth catching: it looks completely finished and
-     * would publish something that doesn't match what is here.
-     *
-     * The authored timeline is asked FIRST, and that is what makes a generated
-     * clip publishable at all. This used to return null whenever there was no
-     * `designPreview`, so the render bar never mounted for a composition with
-     * no design behind it — while `renderTarget` below was already built to
-     * render exactly that. The capability was complete and nothing on either
-     * screen could reach it.
-     *
-     * A clip still generating is offered no render, because there is nothing
-     * yet to render — null unmounts the bar rather than disabling it, which
-     * also drops the "stale" warning for those minutes. That is covered above
-     * instead: the generating strip says in words that the preview on screen
-     * is the last render. The publish gate has its own check and does not
-     * depend on this.
-     */
-    const designRenderState: DesignRenderState | null = useMemo(() => {
-        if (timeline.authored && timeline.revision) {
-            if (genVideo.pending > 0) return null;
-            if (timeline.revision.renderUrl) return "current";
-            return hasMedia ? "stale" : "never";
-        }
-        if (!designPreview) return null;
-        if (designPreview.renderUrl) return "current";
-        return hasMedia ? "stale" : "never";
-    }, [timeline.authored, timeline.revision, genVideo.pending, designPreview, hasMedia]);
-    const renderTarget = timeline.authored && timeline.revision
-        ? ({
-              targetKind: "composition" as const,
-              revisionId: timeline.revision.id,
-              renderStatus: timeline.revision.renderStatus,
-              renderProgress: timeline.revision.renderProgress,
-              renderError: timeline.revision.renderError,
-          })
-        : ({
-              targetKind: "design" as const,
-              revisionId: designRef?.revisionId,
-              renderStatus: designPreview?.renderStatus,
-              renderProgress: designPreview?.renderProgress,
-              renderError: designPreview?.renderError,
-          });
-    const designRender = useDesignRender({
-        contentId,
-        isVideoDesign: designPreview?.docType === "video",
-        slideCount: designPreview?.slideCount ?? 1,
-        ...renderTarget,
-    });
 
     // The lane the data says owns this media, and the one the user just picked
     // (before any media exists to prove it). Resolved always wins.
     const resolvedLane = useMemo(
-        () => resolveMediaLane({ designRef, designV3Ref, compositionRef, attachments, source }),
-        [designRef, designV3Ref, compositionRef, attachments, source]
+        () => resolveMediaLane({ designV3Ref, attachments, source }),
+        [designV3Ref, attachments, source]
     );
     const [pickedLane, setPickedLane] = useState<MediaLane | null>(null);
     const lane = resolvedLane ?? pickedLane;
@@ -508,297 +308,6 @@ const MediaStage: React.FC<MediaStageProps> = ({
         }
     }, [attachments, contentType, spec.kind, spec.multi, spec.aspectLabel, spec.aspectRatios, uploadAndFile, onAttachmentsChange]);
 
-    // ── The two video approaches that do not go through the chat ────────────
-    //
-    // A generated clip and a cut of your own footage are not briefs for the AI
-    // to write a design from — they are a clip on the timeline and a provider
-    // call. Routing them through the chat (as every other approach is) would
-    // mean the model paraphrasing a request it cannot act on.
-    const { models: videoModels } = useMediaModels("video");
-    // What reads an upload before the AI cuts it. Registry-driven like the
-    // video models, so switching transcription model is a field edit.
-    const { models: sttModels } = useMediaModels("stt");
-    const [briefBusy, setBriefBusy] = useState(false);
-    // The footage whose ingest we are waiting on before handing the cut to the
-    // AI, and the brief to hand over when it lands.
-    const [reading, setReading] = useState<{
-        assetId: string;
-        /** The clip this upload was placed as, so its length can be corrected. */
-        clipId: string;
-        brief: ComposerBrief;
-    } | null>(null);
-    // Set when the wait has gone on too long. Explicit state rather than a
-    // comparison against a stored timestamp, because nothing re-renders on its
-    // own while we are only waiting for a clock.
-    const [readTimedOut, setReadTimedOut] = useState(false);
-    const { asset: readingAsset } = useFootageAsset(reading?.assetId);
-
-    /** The timeline to append to: the stored one, the implicit one, or a new one. */
-    const baseComposition = useCallback((): Composition => {
-        if (timeline.composition) return timeline.composition;
-        const { width, height } = canonicalSize(contentType);
-        return { width, height, fps: COMPOSITION_FPS, tracks: [{ kind: "video", clips: [] }] };
-    }, [timeline.composition, contentType]);
-
-    /**
-     * Queue a generated clip.
-     *
-     * Order matters and is not arbitrary: the clip is SAVED FIRST, because the
-     * generate endpoint records the job against a composition revision and a
-     * clip id, and writes the finished url onto exactly that clip. Submitting
-     * first and saving after would leave a job whose result has nowhere to land.
-     *
-     * If the submit is refused the clip is taken back off. A clip that can never
-     * land makes the whole timeline unrenderable, so leaving it there would
-     * break a video the user could otherwise still render.
-     */
-    const startGeneratedClip = useCallback(
-        async (brief: ComposerBrief) => {
-            const model = videoModels.find((m) => m.id === brief.modelId) ?? videoModels[0];
-            if (!brandId || !contentId || !model) return;
-
-            const secs = secondsOf(brief.settings.length) ||
-                secondsOf(durationOptionsFor(model)[0]);
-            const startFrameUrl = model.startFrame ? brief.refs.startFrame?.imageUrl : undefined;
-            const endFrameUrl = model.endFrame ? brief.refs.endFrame?.imageUrl : undefined;
-            const base = baseComposition();
-            // Whether there was a timeline here BEFORE this clip, which is what
-            // decides how to undo a failed submit.
-            const hadTimeline = timeline.authored;
-            const clipId = newClipId();
-            const withClip = appendClip(base, {
-                id: clipId,
-                durationMs: Math.max(1, secs) * 1000,
-                source: {
-                    kind: "genvideo",
-                    model: model.id,
-                    prompt: brief.prompt,
-                    // Spread rather than assigned: an absent frame has to leave
-                    // the KEY out, not set it to undefined, which Firestore
-                    // refuses outright. (The writer prunes these too — this is
-                    // the shape being honest at the source.)
-                    //
-                    // Only sent where the model can use them: the composer does
-                    // not draw a slot the model cannot honour, but a ref kept
-                    // from another approach would still be in state.
-                    ...(startFrameUrl ? { startFrameUrl } : {}),
-                    ...(endFrameUrl ? { endFrameUrl } : {}),
-                },
-            });
-
-            setBriefBusy(true);
-            try {
-                const revisionId = await timeline.save(withClip);
-                if (!revisionId) throw new Error("no revision");
-
-                await HttpWrapper.fetch(
-                    `/api/v2/brands/${brandId}/contents/${contentId}/clips/generate`,
-                    {
-                        method: "POST",
-                        headers: { "content-type": "application/json" },
-                        body: JSON.stringify({
-                            compositionId: revisionId,
-                            clipId,
-                            modelId: model.id,
-                            prompt: brief.prompt,
-                            aspectRatio: spec.aspectRatios[0],
-                            durationSecs: secs,
-                            resolution: preferredResolution(model.resolutions),
-                            // The model's own sound — dialogue, ambience — when
-                            // it can make any and the brief did not turn it off.
-                            // It becomes a lane in the render's mix rather than
-                            // a replacement for the soundtrack: the bed ducks
-                            // under it the way it ducks under a voiceover.
-                            generateAudio:
-                                !!model.nativeAudio && brief.settings.sound !== "Off",
-                            startFrameUrl,
-                            endFrameUrl,
-                        }),
-                    }
-                );
-                track("content_brief_submitted", {
-                    approach: "genvideo",
-                    has_refs: !!(brief.refs.startFrame || brief.refs.endFrame),
-                    settings_changed: true,
-                });
-                Toaster.success(
-                    "Generating your clip",
-                    "It takes a few minutes. You can leave this page — it lands on the timeline."
-                );
-                onOpenDesign();
-            } catch (err) {
-                // Undo the clip. Which undo depends on what was here first: a
-                // timeline somebody arranged gets restored without the clip,
-                // but a content that had none must be left with NONE — saving
-                // the empty base would point it at a timeline with no clips,
-                // which cannot render and is worse than the nothing it had.
-                if (hadTimeline) {
-                    await timeline.save(base).catch(() => undefined);
-                } else {
-                    await timeline.discard().catch(() => undefined);
-                }
-                if (err instanceof HttpError && err.status === 402) {
-                    track("entitlement_blocked", {
-                        reason: String(err.data?.reason ?? "tokens_exhausted"),
-                        feature: "generative_video",
-                    });
-                    setError(
-                        err.data?.reason === "plan_required"
-                            ? "Generated video needs a higher plan. Upgrade to use this model."
-                            : "You're out of AI tokens, so this clip can't be generated. Top up or upgrade."
-                    );
-                } else {
-                    const detail = await HttpWrapper.extractErrorMessage(err).catch(() => null);
-                    setError(detail || "We couldn't start that clip. Please try again.");
-                }
-            } finally {
-                setBriefBusy(false);
-            }
-        },
-        [
-            brandId,
-            contentId,
-            videoModels,
-            baseComposition,
-            timeline,
-            spec.aspectRatios,
-            onOpenDesign,
-        ]
-    );
-
-    /**
-     * Place uploaded footage, then hand the cut to the AI.
-     *
-     * Two deliberate steps. The clip goes on the timeline IMMEDIATELY, so the
-     * footage is usable — trimmable by hand, renderable — whatever the AI does
-     * next. Then the brief waits for INGEST: the whole promise of this approach
-     * is that the AI reads the footage first, and handing it the brief while the
-     * transcript is still being made produces a model that says it will cut the
-     * video later. `useFootageAsset` is a live listener, so the wait ends the
-     * moment the backend writes the transcript and the shot list.
-     */
-    const startFootageCut = useCallback(
-        async (brief: ComposerBrief) => {
-            const video = brief.refs.sourceVideo;
-            const url = video?.playUrl ?? video?.appleUrl;
-            if (!brandId || !url) return;
-
-            setBriefBusy(true);
-            try {
-                const assetId = await recordAsset(brandId, {
-                    kind: "video",
-                    url,
-                    originContentId: contentId ?? undefined,
-                });
-                let clipId = "";
-                if (assetId) {
-                    // Placed from the library row, so the clip carries the
-                    // assetId — which is what lets the inspector find the
-                    // transcript and the shot list again later.
-                    const clip = clipFromAsset({
-                        id: assetId,
-                        kind: "video",
-                        source: "upload",
-                        url,
-                        createdAt: Date.now(),
-                    });
-                    clipId = clip.id;
-                    await timeline.save(appendClip(baseComposition(), clip));
-                }
-                track("content_brief_submitted", {
-                    approach: "footage",
-                    has_refs: true,
-                    settings_changed: true,
-                });
-                if (!assetId) {
-                    // No library row means no ingest: the footage is placed and
-                    // trimmable, but there is nothing for the AI to read.
-                    setError(
-                        "We couldn't file that video, so the AI can't read it. It's on the timeline — trim it by hand, or try the upload again."
-                    );
-                    return;
-                }
-                setReadTimedOut(false);
-                setReading({ assetId, clipId, brief });
-            } catch {
-                setError("We couldn't start that. Please try again.");
-            } finally {
-                setBriefBusy(false);
-            }
-        },
-        [brandId, contentId, timeline, baseComposition]
-    );
-
-    /**
-     * Hand the waiting brief over once the footage has been read.
-     *
-     * Also hands it over on a FAILED ingest and after a few minutes of nothing,
-     * because the AI is still useful on a video it cannot read — it just has to
-     * be told so rather than left to discover an empty transcript.
-     */
-    useEffect(() => {
-        if (!reading || !onSubmitBrief) return;
-        const status = readingAsset?.ingest?.status;
-        if (status !== "done" && status !== "failed" && !readTimedOut) return;
-
-        // Said to the model as a NOTE on the brief rather than folded into the
-        // user's own words: it is instruction about how to act, and the user did
-        // not write it.
-        // The real length, now that something has measured it. A freshly
-        // uploaded video has none — the picker does not report one — so it was
-        // placed at the default clip length, and leaving it there would have
-        // the timeline claim three seconds of a thirty-second take.
-        const measured = readingAsset?.ingest?.durationMs ?? readingAsset?.durationMs;
-        if (reading.clipId && measured && timeline.composition) {
-            const placed = findClip(timeline.composition, reading.clipId);
-            const source = placed?.clip.source;
-            // Only while it is still the whole take: a trim the user or the AI
-            // has already made is theirs, not ours to stretch back out.
-            if (source?.kind === "footage" && !source.outMs) {
-                timeline.apply(
-                    patchFootage(timeline.composition, reading.clipId, { outMs: measured }, measured)
-                );
-            }
-        }
-
-        const notes = [
-            `The footage is on this content's timeline as asset ${reading.assetId}. ` +
-                "Read it with get_footage, then cut it with cut_footage — keep the lines that " +
-                "carry the message and drop the dead air.",
-        ];
-        if (status !== "done") {
-            notes.push(
-                "Its transcript is not ready yet. Say so plainly, and cut from the shot list if " +
-                    "there is one rather than guessing at the words."
-            );
-        }
-        setReading(null);
-        onSubmitBrief?.({ ...reading.brief, notes });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [reading, readingAsset?.ingest?.status, readTimedOut, onSubmitBrief]);
-
-    // A stuck ingest must not leave the brief waiting forever.
-    useEffect(() => {
-        if (!reading) return;
-        const t = setTimeout(() => setReadTimedOut(true), READ_TIMEOUT_MS);
-        return () => clearTimeout(t);
-    }, [reading]);
-
-    /** Everything else is a brief for the AI, exactly as before. */
-    const submitBrief = useCallback(
-        (brief: ComposerBrief) => {
-            if (brief.approach === "genvideo") {
-                void startGeneratedClip(brief);
-                return;
-            }
-            if (brief.approach === "footage") {
-                void startFootageCut(brief);
-                return;
-            }
-            onSubmitBrief?.(brief);
-        },
-        [startGeneratedClip, startFootageCut, onSubmitBrief]
-    );
 
     // Picking the upload lane goes straight to the picker — a card that opens a
     // panel with one more button in it is a wasted step. Backing out of the
@@ -865,74 +374,13 @@ const MediaStage: React.FC<MediaStageProps> = ({
             : "Upload an image";
 
     // ── Previews ─────────────────────────────────────────────────────────────
-
     /**
-     * The design canvas itself, mounted read-only. This is what makes an
-     * un-rendered design visible outside the Studio; the frame scales the design
-     * to the stage width, so the aspect ratio is exact by construction.
-     */
-    const renderDesignCanvas = (preview: DesignPreview, availableWidth?: number) => {
-        const pad = 2;
-        const byWidth = Math.max((availableWidth ?? stageWidth) - pad, 0);
-        const byHeight = preview.height > 0 ? (MAX_PREVIEW_H * preview.width) / preview.height : byWidth;
-        const displayWidth = Math.min(byWidth || 320, byHeight);
-        if (!(displayWidth > 0)) return null;
-        return (
-            <View style={styles.canvasWrap}>
-                {/* The frame and its overlay share this box. The overlay must be
-                    positioned against the CANVAS, not against the centering
-                    wrapper: absoluteFillObject sets both left:0 and right:0, so
-                    adding a width pinned it to the wrapper's left edge and the
-                    badge landed in the gutter beside the design. Sizing the
-                    parent instead means the overlay just fills it. */}
-                <View style={[styles.canvasFrame, { width: displayWidth }]}>
-                    <DesignFrame
-                        html={preview.html}
-                        width={preview.width}
-                        height={preview.height}
-                        displayWidth={displayWidth}
-                        // Interaction belongs to the Studio; here the frame is a
-                        // picture. Rendering is a server call, so the stage has
-                        // no reason to listen to the frame at all.
-                        onMessage={() => undefined}
-                    />
-                    {/* The canvas is an iframe/WebView — it advertises nothing on
-                        its own, while the rendered video beside it has a play
-                        badge. This is its sibling: always visible (hover doesn't
-                        exist on touch), and it doubles as the Design Studio entry
-                        point, which was previously a small text button below the
-                        fold. Kept available when readOnly: looking at a design is
-                        not what the lock protects, and hiding it made the design
-                        of a published post permanently unviewable. */}
-                    <Pressable
-                        style={({ pressed, hovered }: any) => [
-                            styles.canvasOverlay,
-                            hovered && styles.canvasOverlayHovered,
-                            pressed && styles.canvasOverlayPressed,
-                        ]}
-                        onPress={onOpenDesign}
-                        accessibilityRole="button"
-                        accessibilityLabel={readOnly ? "View this design in Design Studio" : "Edit this design in Design Studio"}
-                    >
-                        <View style={styles.canvasBadge}>
-                            <FontAwesomeIcon icon={faPen} size={12} color={colors.onPrimary} />
-                            <Text style={styles.canvasBadgeText}>Design Studio</Text>
-                        </View>
-                    </Pressable>
-                </View>
-                {preview.slideCount > 1 ? (
-                    <View style={styles.slideCountChip}>
-                        <Text style={styles.slideCountText}>{preview.slideCount} slides</Text>
-                    </View>
-                ) : null}
-            </View>
-        );
-    };
-
-    /**
-     * Slide strip. `editable` is false for the design lane: there, slide order
-     * belongs to the canvas, and reordering the rendered attachments would
-     * silently desync them from the design they came from.
+     * The carousel strip.
+     *
+     * `editable` stays a parameter although only the upload lane calls it
+     * now: it is what puts the remove cross on each tile, and the two
+     * callers it once had wanted different answers. A film's slides are
+     * not removable one at a time — the film is one thing.
      */
     const renderSlides = (editable: boolean) => {
         const tileAspect = previewAspect(contentType);
@@ -1086,40 +534,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
         );
     };
 
-    // ── Lane bodies ──────────────────────────────────────────────────────────
-
-    // Clear only. The design lane's primary action moved onto the canvas itself
-    // (see renderDesignCanvas) and the other lanes never had one here.
-    /**
-     * What Clear is called here.
-     *
-     * A timeline with no design resolves to the "design" lane, whose label is
-     * "Clear canvas" — words for something the user painted, offered over a
-     * clip the AI made. Clearing drops the whole composition either way, so
-     * the plural says so rather than implying one clip of several goes.
-     */
-    const clearLabel =
-        timeline.authored && !designPreview
-            ? timeline.clipCount === 1
-                ? "Delete this clip"
-                : "Delete these clips"
-            : lane
-                ? clearLabelFor(lane, contentType)
-                : "";
-
-    const laneActions = () => (
-        <View style={styles.laneActionRow}>
-            <Pressable
-                style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
-                onPress={handleClear}
-                accessibilityRole="button"
-                accessibilityLabel={clearLabel}
-            >
-                <FontAwesomeIcon icon={faTrashCan} size={11} color={colors.textSecondary} />
-                <Text style={styles.clearBtnText}>{clearLabel}</Text>
-            </Pressable>
-        </View>
-    );
+    // ── Lane bodies ─────────────────────────────────────────────────────
 
     /**
      * This post's Design Studio v3 film.
@@ -1202,306 +617,17 @@ const MediaStage: React.FC<MediaStageProps> = ({
         );
     };
 
-    const renderDesignLane = () => {
-        // A v3 film owns the lane outright. Nothing below applies to it: the
-        // canvas, the render bar and the composer are all v2 machinery for a
-        // design that lives under this content, and a v3 design does not.
-        if (designV3Ref?.designId) return renderV3Film(designV3Ref);
-
-        // Prefer the live canvas: it is correct before AND after a render, and it
-        // is the only way to see a design that hasn't been exported yet.
-
-        /** The exported asset — what actually gets published. */
-        // Keyed off what was ACTUALLY rendered, not spec.multi. A video design
-        // captured as slides produces several PNGs even on a reel (where
-        // spec.multi is false) — showing only attachments[0] there presents one
-        // slide as if it were the whole output, and if that slide happens to be
-        // a near-empty opening frame it reads as a blank box.
-        // MAX_PREVIEW_H in both columns, always. The design canvas derives its
-        // width as min(column, MAX_PREVIEW_H * aspect), so it always lands at
-        // MAX_PREVIEW_H tall for a portrait design; giving the rendered column a
-        // smaller cap made the two boxes different heights side by side, which
-        // reads as the render being cropped or wrong rather than as a layout
-        // choice. Same cap, same aspect, same height.
-        const renderedView = () =>
-            attachments.length > 1 ? (
-                renderSlides(false)
-            ) : (
-                <MediaAssetPreview
-                    attachment={attachments[0]}
-                    contentType={contentType}
-                    maxHeight={MAX_PREVIEW_H}
-                    onPress={openPreview}
-                />
-            );
-
-        // Once the design has been rendered, show BOTH: the canvas is what you
-        // edit, the asset is what ships. Previously the canvas won this ternary
-        // unconditionally, so the rendered output — the only thing that actually
-        // publishes — could never be seen, while a "Rendered" chip asserted it
-        // existed. Side by side also makes a mismatch self-evident.
-        const paired = designPreview && hasMedia && designRenderState === "current";
-
-        let body: React.ReactNode;
-        // Set when the generating state IS the body, so the strip below does
-        // not say the same thing twice.
-        let generatingOwnsBody = false;
-        if (paired && designPreview) {
-            // A multi-slide render is a horizontal strip: it wants WIDTH, not a
-            // half column. Squeezed into one it showed ~3 of 7 tiles against a
-            // tall empty gap (the column is matched to the design's height), so
-            // the panel read as mostly blank. Stack instead and give the strip
-            // the whole stage.
-            const stripRender = attachments.length > 1;
-            const sideBySide = xl && !stripRender;
-            // Half the stage minus the gap, so each canvas scales to its column.
-            const halfWidth = Math.max((stageWidth - 14) / 2, 0);
-            const colStyle = sideBySide ? styles.pairCol : styles.pairColStacked;
-            const pair = (
-                <>
-                    <View style={colStyle}>
-                        <Text style={styles.pairLabel}>DESIGN</Text>
-                        {renderDesignCanvas(designPreview, sideBySide ? halfWidth : stageWidth)}
-                        <Text style={styles.pairCaption}>
-                            {designPreview.slideCount > 1
-                                ? `${designPreview.slideCount} slides · what you edit`
-                                : "What you edit"}
-                        </Text>
-                    </View>
-                    <View style={colStyle}>
-                        <Text style={styles.pairLabel}>RENDERED</Text>
-                        {renderedView()}
-                        <Text style={styles.pairCaption}>What gets posted</Text>
-                    </View>
-                </>
-            );
-            // Side by side on desktop; stacked on a phone, where two columns
-            // would leave each one too narrow to judge.
-            body = <View style={sideBySide ? styles.pairRow : styles.pairStack}>{pair}</View>;
-        } else if (designPreview) {
-            body = renderDesignCanvas(designPreview);
-        } else if (hasMedia) {
-            body = renderedView();
-        } else if (reading) {
-            // Waiting for the footage to be READ. Named for what it is rather
-            // than a generic spinner: the whole promise of this approach is
-            // that the AI reads the video first, and the wait is the reading.
-            body = (
-                <View style={styles.generating} accessibilityLiveRegion="polite">
-                    <ActivityIndicator size="small" color={colors.primary} />
-                    <Text style={styles.generatingStep}>Reading your footage…</Text>
-                    <Text style={styles.generatingHint}>
-                        Measuring it, transcribing what's said and describing each shot. A minute or
-                        two — it's already on the timeline, so you can start trimming it by hand.
-                    </Text>
-                </View>
-            );
-        } else if (briefPending) {
-            // The brief is with the AI.
-            //
-            // Two things sit here deliberately. The STEP is the real one — the
-            // backend names each tool as it runs, so this reports work rather
-            // than animating a reassuring script; a fake progress list is a lie
-            // that gets found out the first time something is slow. And the
-            // user's own words stay on screen, in the place they typed them,
-            // because the one spot they just acted should not go blank while
-            // the only feedback moves to a panel they may not be looking at.
-            body = (
-                <View style={styles.generating} accessibilityLiveRegion="polite">
-                    <ActivityIndicator size="small" color={colors.primary} />
-                    <Text style={styles.generatingStep}>
-                        {briefStatus || "Making it now…"}
-                    </Text>
-                    {briefText ? (
-                        <View style={styles.briefEcho}>
-                            <Text style={styles.briefEchoLabel}>YOUR BRIEF</Text>
-                            <Text style={styles.briefEchoText} numberOfLines={6}>
-                                {briefText}
-                            </Text>
-                        </View>
-                    ) : null}
-                    <Text style={styles.generatingHint}>
-                        You can follow along in the chat, or keep writing the caption below.
-                    </Text>
-                </View>
-            );
-        } else if (timeline.authored && genVideo.pending > 0) {
-            generatingOwnsBody = true;
-            // A generated clip is on the timeline and its job has not landed.
-            //
-            // This is the state the summary card below used to swallow whole.
-            // The clip is saved before the job is submitted, so "One clip on
-            // the timeline · 8.0s" was true, and finished-looking, while the
-            // generation still had minutes to run — and the only honest report
-            // of the wait lived inside the Studio, on a screen the user had no
-            // reason to open yet.
-            body = (
-                <View style={styles.generating} accessibilityLiveRegion="polite">
-                    <ActivityIndicator size="small" color={colors.primary} />
-                    <Text style={styles.generatingStep}>
-                        {genVideo.pending === 1
-                            ? "Generating your clip…"
-                            : `Generating ${genVideo.pending} clips…`}
-                    </Text>
-                    <Text style={styles.generatingHint}>
-                        A few minutes. You can leave this page — it lands here on its own, and you
-                        can write the caption while you wait.
-                    </Text>
-                </View>
-            );
-        } else if (timeline.authored && genVideo.soleUrl) {
-            // One generated clip, landed. Played HERE rather than behind a
-            // trip to the Studio: for a clip the AI made whole, watching it is
-            // the entire next step, and the Studio asks for a navigation to
-            // show the same file plus editing tools nobody opened it for.
-            const clipAspect = previewAspect(contentType);
-            const clipWidth = Math.min(
-                stageWidth || MAX_PREVIEW_H * clipAspect,
-                MAX_PREVIEW_H * clipAspect
-            );
-            body = (
-                <View style={styles.clipLanded}>
-                    <View style={[styles.clipFrame, { width: clipWidth, aspectRatio: clipAspect }]}>
-                        <VideoSurface
-                            source={{ uri: genVideo.soleUrl }}
-                            style={styles.clipFill}
-                            resizeMode={ResizeMode.CONTAIN}
-                            useNativeControls
-                            isLooping={false}
-                        />
-                    </View>
-                    <Pressable
-                        style={({ pressed }) => [styles.clipOpen, pressed && styles.pressed]}
-                        onPress={onOpenDesign}
-                        accessibilityRole="button"
-                        accessibilityLabel="Open the Studio to edit this clip"
-                    >
-                        <FontAwesomeIcon icon={faFilm} size={13} color={colors.primary} />
-                        <Text style={styles.clipOpenText}>
-                            Trim it, add clips or change the sound in the Studio
-                        </Text>
-                    </Pressable>
-                </View>
-            );
-        } else if (timeline.authored && timeline.clipCount > 0) {
-            // A timeline and no design — several clips, or a cut of footage.
-            // It is a whole video, so it gets a summary and a way in rather
-            // than the composer, which would ask what to make next to media
-            // that already exists.
-            body = (
-                <Pressable
-                    style={({ pressed }) => [styles.timelineCard, pressed && styles.pressed]}
-                    onPress={onOpenDesign}
-                    accessibilityRole="button"
-                    accessibilityLabel="Open the Studio to edit this timeline"
-                >
-                    <View style={styles.iconBadge}>
-                        <FontAwesomeIcon icon={faFilm} size={16} color={colors.primary} />
-                    </View>
-                    <View style={styles.timelineBody}>
-                        <Text style={styles.timelineTitle}>
-                            {timeline.clipCount === 1
-                                ? "One clip on the timeline"
-                                : `${timeline.clipCount} clips on the timeline`}
-                            {timeline.totalMs > 0
-                                ? ` · ${(timeline.totalMs / 1000).toFixed(1)}s`
-                                : ""}
-                        </Text>
-                        <Text style={styles.timelineSub}>
-                            Open the Studio to trim it, reorder it or add more. Render it when it's
-                            ready to post.
-                        </Text>
-                    </View>
-                </Pressable>
-            );
-        } else if (designRef?.revisionId) {
-            // A design exists but its HTML hasn't arrived yet.
-            body = (
-                <View style={styles.laneLoading}>
-                    <ActivityIndicator size="small" color={colors.textSecondary} />
-                    <Text style={styles.laneLoadingText}>Loading your design…</Text>
-                </View>
-            );
-        } else if (onSubmitBrief && !readOnly) {
-            // Nothing made yet: the composer IS the design lane's empty state.
-            body = (
-                <Composer
-                    contentType={contentType}
-                    onSubmit={submitBrief}
-                    videoModels={videoModels}
-                    sttModels={sttModels}
-                    disabled={readOnly || briefBusy}
-                />
-            );
-        } else {
-            body = (
-                <View style={styles.laneLoading}>
-                    <ActivityIndicator size="small" color={colors.textSecondary} />
-                    <Text style={styles.laneLoadingText}>Loading your design…</Text>
-                </View>
-            );
-        }
-
-        // Before anything EXISTS there is nothing to render, nothing to clear
-        // and nothing to export — the composer (or the wait for it) owns the
-        // whole lane.
-        //
-        // `briefPending` is included deliberately. It used to be excluded, which
-        // put a "Clear canvas" button under the spinner: it offered to clear a
-        // design that did not exist yet, and pressing it would not have stopped
-        // the AI turn — so the one action on screen was a no-op dressed as a
-        // cancel. Nothing is better than a button that lies. A real cancel needs
-        // to abort the turn, which belongs with the generating stage.
-        // An authored timeline counts. It did not, which is why a generated
-        // clip had no way to be removed: this returned early, taking the lane
-        // actions — and with them the only Clear on the page — with it. The
-        // clear itself always worked; `handleClearMedia` deletes the
-        // compositionRef along with the design. Nothing ever rendered the
-        // button.
-        const nothingYet =
-            !hasMedia && !designPreview && !designRef?.revisionId && !timeline.authored;
-        if (nothingYet) return body;
-
-        return (
-            <>
-                {/* A generation in flight, when something else already owns the
-                    stage — a rendered export, or a design the new clip was
-                    appended to. Those branches come first and should: taking a
-                    finished preview away to show a spinner loses more than it
-                    tells. But saying nothing is how a re-generate onto a
-                    rendered timeline left the OLD video on screen, current-
-                    looking, for the minutes the new clip took. */}
-                {timeline.authored && genVideo.pending > 0 && !generatingOwnsBody ? (
-                    <View style={styles.genStrip} accessibilityLiveRegion="polite">
-                        <ActivityIndicator size="small" color={colors.primary} />
-                        <Text style={styles.genStripText}>
-                            {genVideo.pending === 1
-                                ? "A new clip is generating"
-                                : `${genVideo.pending} new clips are generating`}
-                            {" — what's above is the last render until it lands."}
-                        </Text>
-                    </View>
-                ) : null}
-                {body}
-                {designRenderState ? (
-                    <DesignRenderBar
-                        state={designRenderState}
-                        label={designRender.label}
-                        capturing={designRender.capturing}
-                        progress={designRender.progress}
-                        error={designRender.error}
-                        onRender={designRender.startRender}
-                        onDismissError={designRender.clearError}
-                        readOnly={readOnly}
-                    />
-                ) : null}
-                {/* No "Edit in Design Studio" here: the canvas badge above owns
-                    that now. Keeping both would reintroduce the clutter this was
-                    meant to remove. laneActions still carries Clear canvas. */}
-                {!readOnly ? laneActions() : null}
-            </>
-        );
-    };
+    /**
+     * The design lane is the film, and nothing else.
+     *
+     * Three hundred lines stood here: a live HTML canvas, a render bar, a
+     * paired DESIGN/RENDERED view, a timeline summary and a composer for
+     * briefs. All of it served a v2 design — one HTML document stored under
+     * this content — and all of it is gone with the editor that could open
+     * one. A film is authored in Design Studio; this page shows it.
+     */
+    const renderDesignLane = () =>
+        designV3Ref?.designId ? renderV3Film(designV3Ref) : null;
 
     /**
      * "Your media" — the brand's library, which is neither a lane nor a device
@@ -1625,14 +751,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
         // Lifted into media-lane.ts and tested there: the rule is "has this
         // content got anything in it", every kind of media has to be named,
         // and forgetting one leaves the pills up beside media that exists.
-        const reversible = laneIsReversible({
-            hasMedia,
-            designRef,
-            designV3Ref,
-            compositionRef,
-            briefPending,
-            readOnly,
-        });
+        const reversible = laneIsReversible({ hasMedia, designV3Ref, readOnly });
         if (!reversible) return null;
         const offered = lanesFor(contentType);
         if (offered.length < 2) return null;
@@ -1675,12 +794,11 @@ const MediaStage: React.FC<MediaStageProps> = ({
             {/* The heading names a REGION of the editor, exactly like CAPTION and
                 HASHTAGS below it, so it is a section label outside the card —
                 not a bold title inside one, which made a peer read as a
-                different kind of thing. The chips ride with it: the ratio and
-                the render status describe the section, not its contents. */}
+                different kind of thing. The ratio chip rides with it: it
+                describes the section, not its contents. */}
             <SectionLabel
                 right={
                     <>
-                        {designRenderState ? <DesignRenderChip state={designRenderState} /> : null}
                         {spec.aspectLabel ? (
                             <View style={styles.ratioChip}>
                                 <Text style={styles.ratioChipText}>{spec.aspectLabel}</Text>

@@ -9,13 +9,6 @@ import HandoffCard from "@/components/contents/detail/HandoffCard";
 import SectionLabel from "@/components/contents/detail/SectionLabel";
 import { MEDIA_SPEC } from "@/components/contents/detail/media-spec";
 import MediaStage from "@/components/contents/detail/MediaStage";
-import { ComposerBrief } from "@/components/contents/detail/composer/Composer";
-import {
-    APPROACHES,
-    SETTINGS,
-    SettingKey,
-} from "@/components/contents/detail/composer/approach-spec";
-import { useDesignPreview } from "@/components/contents/detail/design-stage/use-design-preview";
 import NoSocialsModal from "@/components/contents/detail/NoSocialsModal";
 import PostingSummary from "@/components/contents/detail/PostingSummary";
 import PreviewPanel from "@/components/contents/detail/PreviewPanel";
@@ -488,24 +481,6 @@ const CreateContentScreen = () => {
     // turn finishing. Opening the studio is always a press — see
     // `openStudio` below, which is where that press goes now.
 
-    // Live HTML of the current design revision. The Media Stage previews it so a
-    // design the AI just wrote is visible BEFORE it is rendered — until then the
-    // content has a canvas but no attachments, which used to read as "no media".
-    const designPreview = useDesignPreview(contentId ?? null, seedItem?.designRef);
-
-    // ── Design Studio's three states ─────────────────────────────────────────
-    // 1. waiting for a brief  2. brief with the AI, no design yet  3. design up.
-    // State 2 is held here rather than in the stage because only this level can
-    // see both halves of it: the chat turn that is running and the content
-    // document the design actually lands on.
-    const [pendingBrief, setPendingBrief] = useState<string | null>(null);
-    const [chatBusy, setChatBusy] = useState(false);
-    // The live step the AI is on, lifted out of the chat panel so the media
-    // section can report real work while the user waits on the canvas.
-    const [chatStatus, setChatStatus] = useState("");
-    // Whether the AI turn for the current brief has actually begun streaming.
-    const turnStartedRef = useRef(false);
-
     // The brief typed on the empty canvas: open a fresh AI thread, seed it with
     // the brief as the first message, and let the normal chat flow take over.
     // Status and platforms write straight through, like the soundtrack already
@@ -561,42 +536,6 @@ const CreateContentScreen = () => {
         [autoSave]
     );
 
-    const handleSubmitBrief = useCallback((brief: string, images?: string[]) => {
-        turnStartedRef.current = false;
-        setPendingBrief(brief);
-        chatControlsRef.current?.newChat();
-        setPendingChatMessage(brief);
-        setPendingChatImages(images?.length ? images : undefined);
-        setRightPanelMode("chat");
-    }, []);
-
-    // The design landing is what ends state 2 — not the chat going quiet, since
-    // the AI renders and inspects its own work across several turns before the
-    // revision is written.
-    const designRevisionId = seedItem?.designRef?.revisionId;
-    useEffect(() => {
-        if (designRevisionId) setPendingBrief(null);
-    }, [designRevisionId]);
-
-    // A turn can also end WITHOUT producing a design — the AI asked a question,
-    // or the call failed. Without this the studio would spin forever on a chat
-    // that is already waiting for the user's reply.
-    //
-    // It waits for the turn to have STARTED before it will end on it stopping.
-    // Checking `!chatBusy` alone fires in the gap between submitting and the
-    // panel mounting its thread and sending, which is comfortably longer than
-    // any timeout worth having — the studio would drop straight back to the
-    // prompt a moment after the user left it.
-    useEffect(() => {
-        if (chatBusy) turnStartedRef.current = true;
-    }, [chatBusy]);
-    useEffect(() => {
-        if (!pendingBrief || chatBusy || designRevisionId || !turnStartedRef.current) return;
-        // A short grace after the stream ends: the design is written mid-turn, so
-        // its snapshot usually arrives first, but not always.
-        const t = setTimeout(() => setPendingBrief(null), 1500);
-        return () => clearTimeout(t);
-    }, [pendingBrief, chatBusy, designRevisionId]);
 
     // "Send to AI" on a comment: attach a structured comment focus (inheriting
     // whatever the comment itself is anchored to — e.g. a design element) and
@@ -708,53 +647,6 @@ const CreateContentScreen = () => {
     const isTextPost = contentType === "text";
     const mediaSpec = MEDIA_SPEC[contentType];
 
-    /**
-     * The composer's structured brief, turned into the first message of a fresh
-     * thread.
-     *
-     * Settings are written as a plain sentence rather than a JSON blob: the same
-     * model reads this and every follow-up the user types, and a brief it can
-     * restate back in its own words is one it has actually understood. The
-     * approach leads, because it decides what kind of thing is being made.
-     */
-    const handleComposerBrief = useCallback(
-        (brief: ComposerBrief) => {
-            const spec = APPROACHES[brief.approach];
-            const noun = mediaSpec.multi ? "carousel" : contentType;
-            const lines = [spec.briefLead.replace("{noun}", noun), "", brief.prompt];
-
-            const settings = Object.entries(brief.settings)
-                .filter(([, v]) => !!v)
-                .map(([k, v]) => `${SETTINGS[k as SettingKey].label}: ${v}`);
-            if (settings.length) lines.push("", `${settings.join(" · ")}.`);
-
-            // Notes from whoever submitted the brief, not from the user — which
-            // is why they are appended rather than folded into their words.
-            for (const note of brief.notes ?? []) lines.push("", note);
-
-            // Only images travel: the chat's attachment channel is images, and a
-            // source video is Phase 9's problem, not something to half-send now.
-            const images = [
-                ...(brief.refs.attachments ?? []),
-                brief.refs.reference,
-                brief.refs.startFrame,
-                brief.refs.endFrame,
-            ]
-                .map((a) => a?.imageUrl)
-                .filter((u): u is string => !!u);
-            if (images.length) {
-                lines.push(
-                    "",
-                    images.length === 1
-                        ? "I've attached an image to work from."
-                        : `I've attached ${images.length} images to work from.`
-                );
-            }
-
-            handleSubmitBrief(lines.join("\n"), images);
-        },
-        [handleSubmitBrief, contentType, mediaSpec.multi]
-    );
 
     // Platforms a destination may use: the content's targeted platforms (or all,
     // for legacy docs with none) that also support the chosen format. This is the
@@ -1122,23 +1014,24 @@ const CreateContentScreen = () => {
     // A design that hasn't been rendered (or was edited since) is not
     // publishable, even when stale attachments make it look like it is.
     const designRenderState = useMemo(() => {
-        // A composition is asked FIRST, and it has to be: this returned
-        // undefined whenever there was no design, which told publish-readiness
-        // "not a design, skip the stale rule" — so a timeline that gained or
-        // regenerated a clip since its last render passed the attachment check
-        // on the OLD export and posted the previous video. Harmless while a
-        // composition could not be rendered at all; reachable now that it can.
-        // Each revision is saved WITHOUT a renderUrl, which is exactly the
-        // signal: a pointer with none has never been exported.
-        const composition = seedItem?.compositionRef;
-        if (composition?.revisionId) {
-            if (composition.renderUrl) return "current" as const;
-            return attachments.length > 0 ? ("stale" as const) : ("never" as const);
+        // Only a film can be unrendered. An upload IS its own media, and the
+        // media rules below catch an empty post.
+        const film = seedItem?.designV3Ref;
+        if (!film?.designId) return undefined;
+        // No export yet. "never" rather than falling through to the media
+        // rules, so the user is told to render rather than sent looking for
+        // an upload button they do not need.
+        if (!film.renderUrl) return "never" as const;
+        // Exported, then edited. `updatedAt` is stamped by the mirror on every
+        // revision the studio commits and `renderedAt` by the render worker,
+        // so this is literally "the film changed after we exported it" — the
+        // case worth gating, because the attachments DO exist and every media
+        // rule below would pass on a video of the previous cut.
+        if (film.renderedAt && film.updatedAt && film.updatedAt > film.renderedAt) {
+            return "stale" as const;
         }
-        if (!designPreview) return undefined;
-        if (designPreview.renderUrl) return "current" as const;
-        return attachments.length > 0 ? ("stale" as const) : ("never" as const);
-    }, [seedItem?.compositionRef, designPreview, attachments.length]);
+        return "current" as const;
+    }, [seedItem?.designV3Ref]);
 
     const publishReadiness: PublishReadinessInput = useMemo(
         () => ({
@@ -2190,15 +2083,8 @@ const CreateContentScreen = () => {
                                     attachments={attachments}
                                     onAttachmentsChange={setAttachments}
                                     source={seedItem?.source}
-                                    designRef={seedItem?.designRef}
                                     designV3Ref={seedItem?.designV3Ref}
-                                    compositionRef={seedItem?.compositionRef}
-                                    designPreview={designPreview}
                                     onOpenDesign={openStudio}
-                                    onSubmitBrief={handleComposerBrief}
-                                    briefPending={!!pendingBrief}
-                                    briefText={pendingBrief}
-                                    briefStatus={chatStatus}
                                     onClearMedia={handleClearMedia}
                                     readOnly={locked}
                                 />
@@ -2404,8 +2290,6 @@ const CreateContentScreen = () => {
                                         setPendingChatImages(undefined);
                                     }}
                                     onControlsChange={handleChatControls}
-                                    onBusyChange={setChatBusy}
-                                    onStatusChange={setChatStatus}
                                     isCompact
                                 />
                             }
@@ -2452,8 +2336,6 @@ const CreateContentScreen = () => {
                                 setPendingChatImages(undefined);
                             }}
                             onControlsChange={handleChatControls}
-                            onBusyChange={setChatBusy}
-                            onStatusChange={setChatStatus}
                             isCompact
                             onCollapse={() => setRightPanelMode("none")}
                             // Tab bar owns the bottom inset (don't double it), but this
