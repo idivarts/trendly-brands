@@ -22,6 +22,7 @@
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
 import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import { ContentType } from "@/components/content-calendar/types";
 import { MEDIA_SPEC } from "./media-spec";
 
@@ -32,6 +33,12 @@ export type MediaSource = "ai" | "ai-image" | "upload" | "canva";
 
 export interface ResolveLaneArgs {
     designRef?: IContentDesignRef;
+    /**
+     * Pointer to a Design Studio v3 film. Checked FIRST, because it is the
+     * only one of the three that is still being written to — the other two
+     * describe designs made by surfaces that no longer exist.
+     */
+    designV3Ref?: IContentDesignV3Ref;
     /**
      * Pointer to an authored timeline. A content can have one with NO design —
      * a generated clip, or a cut of uploaded footage — and that is a whole
@@ -62,9 +69,18 @@ export interface ResolveLaneArgs {
  */
 export function resolveMediaLane({
     designRef,
+    designV3Ref,
     compositionRef,
     attachments,
 }: ResolveLaneArgs): MediaLane | null {
+    // A v3 film first, and on the id alone — not on having a player.
+    //
+    // A design is linked to the post the moment it is created, and the AI
+    // then takes a minute to write the film. Requiring a previewUrl here
+    // would read that minute as "no media on this post" and offer the lane
+    // chooser again: a user who just pressed Design with AI, came back, and
+    // is being asked to choose how to make the media they are already making.
+    if (designV3Ref?.designId) return "design";
     if (designRef?.revisionId) return "design";
     // A timeline with clips on it IS the media, even with no design: a
     // generated clip or a cut of footage is a whole video. It resolves to the
@@ -100,4 +116,51 @@ export function clearLabelFor(lane: MediaLane, type: ContentType): string {
     if (lane === "design") return "Clear canvas";
     if (spec.multi) return "Remove all slides";
     return spec.kind === "video" ? "Remove video" : "Remove image";
+}
+
+/**
+ * Whether the lane can still be switched.
+ *
+ * A lane is a preference until there is work in it, and a fact afterwards:
+ * switching away from media that exists would have to throw it away, and
+ * "Clear" already says that honestly. So the pills come down as soon as the
+ * content has anything.
+ *
+ * ⚠️ EVERY KIND OF MEDIA HAS TO BE NAMED HERE, and that is the trap. The
+ * obvious test is "are there attachments", which is what `hasMedia` means —
+ * and a design that has not been rendered has NONE. It is a whole film with
+ * no attachment to its name, so an attachment count reads it as an empty
+ * post and leaves "Upload your own" live beside it. An upload taken there
+ * lands on `attachments`, which is what the publish pipeline reads, while
+ * the stage goes on showing the film: the post then publishes a file the
+ * page never showed. A pure function with a test is cheap insurance against
+ * the next kind of media arriving and being forgotten.
+ */
+export interface LaneReversibleArgs {
+    /** The content has attachments. */
+    hasMedia: boolean;
+    designRef?: IContentDesignRef;
+    designV3Ref?: IContentDesignV3Ref;
+    compositionRef?: IContentCompositionRef;
+    /** A brief is with the AI — work is coming, even if nothing is here yet. */
+    briefPending?: boolean;
+    /** The content is scheduled or posted, so nothing is editable. */
+    readOnly?: boolean;
+}
+
+export function laneIsReversible({
+    hasMedia,
+    designRef,
+    designV3Ref,
+    compositionRef,
+    briefPending = false,
+    readOnly = false,
+}: LaneReversibleArgs): boolean {
+    if (readOnly || briefPending || hasMedia) return false;
+    if (designRef?.revisionId) return false;
+    if (designV3Ref?.designId) return false;
+    // A timeline with clips is media too, by the same argument as
+    // resolveMediaLane: a generated clip is a whole video.
+    if (compositionRef?.revisionId && compositionRef.clipCount > 0) return false;
+    return true;
 }

@@ -65,6 +65,7 @@ function toContentItem(id: string, data: IContent): ContentItem {
         source: data.source,
         designRef: data.designRef,
         compositionRef: data.compositionRef,
+        designV3Ref: data.designV3Ref,
         audio: data.audio,
         destinations: data.destinations as SocialDestination[] | undefined,
         platformOptions: data.platformOptions as ContentItem["platformOptions"],

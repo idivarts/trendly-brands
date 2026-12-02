@@ -6,7 +6,7 @@
  */
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
-import { clearLabelFor, lanesFor, resolveMediaLane } from "../media-lane";
+import { clearLabelFor, laneIsReversible, lanesFor, resolveMediaLane } from "../media-lane";
 import { previewAspect } from "../media-spec";
 
 const image: Attachment = { type: "image", imageUrl: "https://example.test/a.png" };
@@ -158,5 +158,90 @@ describe("a timeline is media", () => {
                 },
             })
         ).toBeNull();
+    });
+});
+
+describe("resolveMediaLane — Design Studio v3", () => {
+    const none = { attachments: [] };
+
+    it("reads a v3 film as the design lane", () => {
+        expect(
+            resolveMediaLane({ ...none, designV3Ref: { designId: "d1", previewUrl: "p" } })
+        ).toBe("design");
+    });
+
+    it("claims the lane on the id alone, before the film has been written", () => {
+        // The design is linked the moment it is created and the AI takes a
+        // minute to write it. Requiring a player here reads that minute as
+        // "no media" and offers the lane chooser to a user who has just
+        // chosen — asking them how to make the media they are already making.
+        expect(resolveMediaLane({ ...none, designV3Ref: { designId: "d1" } })).toBe("design");
+    });
+
+    it("prefers a v3 film over leftover v2 pointers", () => {
+        // A post can carry both: v2 made the first design, v3 made the one
+        // that replaced it. The v3 film is the one the studio can still open.
+        expect(
+            resolveMediaLane({
+                attachments: [],
+                designV3Ref: { designId: "v3" },
+                designRef: { revisionId: "v2", docType: "video", width: 1080, height: 1920, slideCount: 1, updatedAt: 1 },
+            })
+        ).toBe("design");
+    });
+
+    it("still reads an upload when there is no film of either kind", () => {
+        expect(
+            resolveMediaLane({ attachments: [{ type: "image", imageUrl: "u" } as never] })
+        ).toBe("upload");
+    });
+});
+
+describe("laneIsReversible", () => {
+    const v2Design = {
+        revisionId: "r1",
+        docType: "video" as const,
+        width: 1080,
+        height: 1920,
+        slideCount: 1,
+        updatedAt: 1,
+    };
+
+    it("lets an empty post change its mind", () => {
+        expect(laneIsReversible({ hasMedia: false })).toBe(true);
+    });
+
+    it("is a fact, not a preference, once there is work in the post", () => {
+        expect(laneIsReversible({ hasMedia: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, briefPending: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, readOnly: true })).toBe(false);
+        expect(laneIsReversible({ hasMedia: false, designRef: v2Design })).toBe(false);
+    });
+
+    // The one that bit. An unrendered v3 film has NO attachments, so an
+    // attachment count reads a whole film as an empty post and leaves "Upload
+    // your own" live beside it. The upload then lands on `attachments` — what
+    // the publish pipeline reads — while the stage goes on showing the film,
+    // so the post publishes a file the page never showed.
+    it("counts a v3 film, which has no attachments until it is rendered", () => {
+        expect(laneIsReversible({ hasMedia: false, designV3Ref: { designId: "d1" } })).toBe(false);
+        expect(
+            laneIsReversible({ hasMedia: false, designV3Ref: { designId: "d1", previewUrl: "p" } })
+        ).toBe(false);
+    });
+
+    it("counts a timeline with clips on it, and ignores an empty one", () => {
+        expect(
+            laneIsReversible({
+                hasMedia: false,
+                compositionRef: { revisionId: "c1", clipCount: 2 } as never,
+            })
+        ).toBe(false);
+        expect(
+            laneIsReversible({
+                hasMedia: false,
+                compositionRef: { revisionId: "c1", clipCount: 0 } as never,
+            })
+        ).toBe(true);
     });
 });
