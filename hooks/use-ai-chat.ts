@@ -26,35 +26,11 @@ export type AIModule =
     | "general"
     | "onboarding";
 
-/**
- * Which ai_config task backs a module's chat.
- *
- * ⚠️ MIRRORS THE BACKEND. `handleMessageWS` in backend-sls
- * internal/trendlyapis/ai/chat.go picks the task from the conversation's
- * module, and the model picker has to offer that same list or it lies: the
- * content surface showed the `chat` models while the backend ran `design`, so
- * choosing Claude Sonnet 4.6 — which `design` does not allow — was silently
- * resolved to Opus, with the dropdown still reading Sonnet. Change one side and
- * you must change the other.
- *
- * Not mirrored: the backend also switches to `multimodal` for a turn that
- * carries attached images, on every module except content. That depends on what
- * the user attaches to a message that does not exist yet, so a picker cannot
- * anticipate it — content, the surface where design work happens, is unaffected
- * because its task is already vision-capable throughout.
- */
-export function taskForModule(module: string): string {
-    // ⚠️ "design" is the Design Studio's own module, and it runs on the
-    // `design` task for the same reason `content` does — but the reasoning
-    // is worth stating, because the opposite is the obvious guess. A
-    // studio chat IS a chat, so `chat` looks right; it would silently drop
-    // the studio from Claude Opus 4.8 (which `design` leads with) to
-    // Gemini Flash (which `chat` leads with), since the backend resolves
-    // to the first allowed model the plan unlocks. TaskForModule in
-    // backend-sls internal/trendlyapis/ai/design_studio_chat.go is the
-    // other half of this and must say the same.
-    return module === "content" || module === "design" ? "design" : "chat";
-}
+// The task each surface resolves its model from. A rule, not a hook, so it
+// lives in its own importable file — see hooks/ai-task-lane.ts for why, and
+// for the backend twin it must agree with.
+import { taskForModule } from "./ai-task-lane";
+export { taskForModule };
 
 /**
  * LiveContent is the current (possibly unsaved) content-editor state forwarded
