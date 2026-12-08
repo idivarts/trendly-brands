@@ -125,9 +125,21 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
     // the composer — a band of nothing between the thread and the edge of
     // the screen that looked like a component failing to load.
     const gated = gate === "tokens_exhausted" || gate === "plan_locked";
+    // ── Why an unwritten film always has an action bar ──────────────────
+    // To hold one sentence about what writing costs, said BEFORE the brief
+    // rather than after the bill. Authoring is no longer one model call: the
+    // job drafts the film, runs the renderer's own gate on it, reads the
+    // findings and writes it again — several frontier-model calls carrying a
+    // whole film in context, where a chat message carries a sentence.
+    //
+    // The backend gates an empty wallet and a locked plan (the two branches
+    // below), but a gate is a wall and this is a price. Someone who types a
+    // brief, watches the balance drop by a multiple of what they expected and
+    // was never told has been surprised by us, not by their plan.
     const hasActions =
         gated ||
         !showChat ||
+        !written ||
         !!renderUrl ||
         linkedToContent ||
         tokenState === "critical" ||
@@ -288,10 +300,20 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
                             </Text>
                         )}
 
+                        {!written && (
+                            <Text style={styles.note}>
+                                Writing a film is the most expensive thing on this screen: it
+                                drafts the film, runs the renderer's gate on it and repairs what
+                                the gate refuses, so it spends several times a chat message.
+                                Previewing it afterwards is free.
+                            </Text>
+                        )}
+
                         {(tokenState === "critical" || tokenState === "low") && (
                             <Text style={styles.note}>
                                 Running low on AI tokens — writing and rendering spend from the
-                                same wallet. Previewing does not.
+                                same wallet, and writing is the larger of the two. Previewing
+                                does not.
                             </Text>
                         )}
                     </>
