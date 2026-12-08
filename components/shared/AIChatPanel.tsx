@@ -718,9 +718,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         // bubble lands / streaming starts. Clear it too if the send never goes out.
         const startingNew = !activeThreadId;
         if (startingNew) setStartingConversation(true);
-        // After the guards, so a send that never goes out does not count,
+        // After the guards, so a send this panel refuses does not count,
         // and before the await, so the host reacts at the same moment the
         // user's own bubble appears rather than when the reply lands.
+        // ⚠️ A send that fails LATER still fires this: the host is being
+        // told what the user asked for, not that it arrived.
         if (trimmed) onUserMessage?.(trimmed);
         sendMessage(
             trimmed,
