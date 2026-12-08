@@ -701,40 +701,53 @@ const DesignDetail = () => {
         []
     );
 
+    // ── The first prompt names the film ──────────────────────────────────
+    // The studio's list is brand-wide, so a column of "Untitled design"
+    // rows cannot be used to find anything. The first thing the user types
+    // is the best name available, and they have just typed it.
+    //
+    // Only while the name is still one the SYSTEM chose — never over a name
+    // a person typed — and fired alongside the job rather than after it, so
+    // the row reads correctly the moment they leave the screen, which they
+    // are told they can do.
+    //
+    // ⚠️ Called from BOTH the chat composer and author(), because the empty
+    // studio never shows the "Write with AI" button that calls author() —
+    // StudioBriefPanel renders it only while the thread is hidden, and on an
+    // empty design the thread IS the first prompt. Hooked to author() alone
+    // this did nothing at all on the one route a user actually takes, which
+    // is how it reached dev before being caught.
+    //
+    // ⚠️ `loadedOnce` is load-bearing, not belt-and-braces.
+    // isPlaceholderName(undefined) is TRUE — correctly, since a design with
+    // no name is unnamed — and `design` is undefined until the first read
+    // lands. The composer is deliberately usable before then (that is the
+    // whole point of the non-blocking stripe), so without this a user who
+    // types while the film is still arriving would have a design they HAD
+    // named renamed out from under them.
+    const nameFromPrompt = useCallback(
+        (text: string) => {
+            if (!loadedOnce || !isPlaceholderName(design?.name)) return;
+            const named = designNameFromText(text, "");
+            if (named) rename(named);
+        },
+        [loadedOnce, design?.name, rename]
+    );
+
     const author = useCallback(() => {
         const text = brief.trim();
         if (!text) {
             Toaster.error("Tell it what to make", "Describe the film in a sentence or two.");
             return;
         }
-        // ── The first prompt names the film ──────────────────────────────
-        // The studio's list is brand-wide, so a column of "Untitled design"
-        // rows cannot be used to find anything. The brief is the best name
-        // available and the user has just typed it.
-        //
-        // Only while the name is still one the SYSTEM chose — never over a
-        // name a person typed — and fired alongside the job rather than
-        // waiting for it, because the row should read correctly the moment
-        // they leave the screen, which they are told they can do.
-        // ⚠️ `loadedOnce` is load-bearing, not belt-and-braces.
-        // isPlaceholderName(undefined) is TRUE — correctly, since a design
-        // with no name is unnamed — and `design` is undefined until the
-        // first read lands. The brief box is deliberately usable before
-        // then (that is the whole point of the non-blocking stripe), so
-        // without this a user who types a brief and presses go while the
-        // film is still arriving would have a design they HAD named
-        // renamed out from under them.
-        if (loadedOnce && isPlaceholderName(design?.name)) {
-            const named = designNameFromText(text, "");
-            if (named) rename(named);
-        }
+        nameFromPrompt(text);
         return act(
             "author",
             { brief: text },
             () => Toaster.success("Writing your design", "You can leave this page — we'll finish it."),
             "Couldn't start writing"
         );
-    }, [brief, act, design?.name, loadedOnce, rename]);
+    }, [brief, act, nameFromPrompt]);
 
     const preview = useCallback(
         () => act("preview", undefined, () => undefined, "Couldn't start the preview"),
@@ -1113,6 +1126,7 @@ const DesignDetail = () => {
             focusItems={focusItems}
             onRemoveFocusItem={() => setSelection(null)}
             onBusyChange={onChatBusyChange}
+            onUserMessage={nameFromPrompt}
             // The studio's status, in the one header this column has. It
             // used to be a strip of its own above the panel, which spent a
             // band of a narrow column on one sentence.
