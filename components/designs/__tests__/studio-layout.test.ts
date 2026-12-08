@@ -12,6 +12,7 @@ import {
     toLayerTree,
     clipAt,
     timelineTracks,
+    clipTracks,
     type DesignClip,
     type DesignScene,
 } from "../studio-layout";
@@ -401,5 +402,30 @@ describe("rulerTicks / ticksForWidth", () => {
 
     it("has nothing to draw for a film of no length", () => {
         expect(rulerTicks(0, 10)).toEqual([]);
+    });
+});
+
+// ── Phase 21e: a nested composition is a clip like any other ────────────
+describe("a nested composition on the timeline", () => {
+    const withComposition: DesignClip[] = [
+        { elementId: "shot", kind: "image", trackIndex: 1, startMs: 0, durationMs: 2000 },
+        { elementId: "intro", kind: "composition", trackIndex: 1, startMs: 2000, durationMs: 3000, compositionSrc: "./intro.html" },
+    ];
+
+    it("sits on the picture row beside the pictures, not on a row of its own", () => {
+        const rows = clipTracks(withComposition);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].index).toBe(1);
+        expect(rows[0].clips.map((c) => c.elementId)).toEqual(["shot", "intro"]);
+    });
+
+    it("names the row for the pictures when it is outnumbered, and still when it is not", () => {
+        expect(clipTracks(withComposition)[0].label).toBe("Pictures");
+        // ⚠️ A row of nothing but compositions is still "Pictures". The kind
+        // exists so the bar can be tinted and addressed, not to give a film
+        // a row called "Composition" that means nothing to the person
+        // looking at it.
+        const only = clipTracks([withComposition[1]]);
+        expect(only[0].label).toBe("Pictures");
     });
 });
