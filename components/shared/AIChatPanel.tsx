@@ -141,6 +141,16 @@ interface AIChatPanelProps {
      */
     onBusyChange?: (busy: boolean) => void;
     /**
+     * The text of a message the user just sent, before the reply.
+     *
+     * For a host that has to react to what was ASKED rather than to what
+     * comes back — the Design Studio names an untitled film from its first
+     * prompt. Fired on every send, so a host that only wants the first has
+     * to decide that itself; this panel does not know what "first" means
+     * for the thing it is embedded in.
+     */
+    onUserMessage?: (text: string) => void;
+    /**
      * The live "what the AI is doing right now" label, lifted for callers that
      * show their own waiting state elsewhere on the page.
      *
@@ -297,6 +307,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     heroSuggestions,
     onControlsChange,
     onBusyChange,
+    onUserMessage,
     onStatusChange,
     initialConversationId,
     initialMessage,
@@ -707,6 +718,12 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         // bubble lands / streaming starts. Clear it too if the send never goes out.
         const startingNew = !activeThreadId;
         if (startingNew) setStartingConversation(true);
+        // After the guards, so a send this panel refuses does not count,
+        // and before the await, so the host reacts at the same moment the
+        // user's own bubble appears rather than when the reply lands.
+        // ⚠️ A send that fails LATER still fires this: the host is being
+        // told what the user asked for, not that it arrived.
+        if (trimmed) onUserMessage?.(trimmed);
         sendMessage(
             trimmed,
             [...focusItems, ...footageFocus],
