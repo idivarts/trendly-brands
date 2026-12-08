@@ -31,7 +31,7 @@ import Colors from "@/shared-uis/constants/Colors";
 import { useTheme } from "@react-navigation/native";
 import { withAlpha } from "@/utils/color";
 import React, { useCallback, useMemo, useRef } from "react";
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 
 import {
@@ -84,6 +84,16 @@ export interface StudioTimelineProps {
      *  queued, because two drags racing produce two revisions of which one
      *  is built on a document the other already replaced. */
     busy?: boolean;
+    /**
+     * Clips whose last edit the server has not confirmed yet.
+     *
+     * Drawn where the USER put them (the screen applies the edit before the
+     * request — see components/designs/optimistic-timeline.ts) and marked,
+     * so "already moved" and "moved, agreed" are not the same picture. A
+     * clip that reverts has visibly gone back rather than silently never
+     * arrived.
+     */
+    pendingClipIds?: ReadonlySet<string>;
 }
 
 const TRACK_LABEL_WIDTH = 108;
@@ -130,6 +140,7 @@ const StudioTimeline: React.FC<StudioTimelineProps> = ({
     onDeleteClip,
     onAddAt,
     busy,
+    pendingClipIds,
 }) => {
     const theme = useTheme();
     const colors = Colors(theme);
@@ -343,6 +354,8 @@ const StudioTimeline: React.FC<StudioTimelineProps> = ({
                                         laneWidth={laneWidth}
                                         totalMs={totalMs}
                                         busy={!!busy}
+                                        pending={!!pendingClipIds?.has(clip.elementId)}
+                                        spinnerColor={colors.white}
                                         leftFraction={left}
                                         widthPx={widthPx}
                                         onDrag={setDrag}
@@ -351,8 +364,20 @@ const StudioTimeline: React.FC<StudioTimelineProps> = ({
                                             if (clip.kind === "scene") onSelectScene(clip.elementId);
                                             onSelectClip?.(clip);
                                         }}
+                                        // ⚠️ `!busy` belongs here for the same
+                                        // reason the + and the lane tap carry
+                                        // `disabled={busy}` and the drag
+                                        // refuses in onBegin: two edits racing
+                                        // produce two revisions and the first
+                                        // is lost. Without it, an optimistic
+                                        // delete pressed during another edit
+                                        // removes the clip, is refused by
+                                        // act()'s own guard before any toast,
+                                        // and puts it back — a clip that
+                                        // deletes itself and returns, with no
+                                        // explanation anywhere.
                                         onDelete={
-                                            selected && onDeleteClip && clip.kind !== "scene"
+                                            selected && !busy && onDeleteClip && clip.kind !== "scene"
                                                 ? () => onDeleteClip(clip)
                                                 : null
                                         }
@@ -406,6 +431,9 @@ const ClipBar: React.FC<{
     laneWidth: number;
     totalMs: number;
     busy: boolean;
+    pending: boolean;
+    /** Passed in because `colors` is the parent's; ClipBar only gets styles. */
+    spinnerColor: string;
     leftFraction: number;
     widthPx: number;
     onDrag: (d: { clipId: string; mode: DragMode; window: ClipWindow } | null) => void;
@@ -424,6 +452,8 @@ const ClipBar: React.FC<{
         dragging,
         styles,
         draggable,
+        pending,
+        spinnerColor,
         onPress,
         onDelete,
     } = props;
@@ -513,13 +543,19 @@ const ClipBar: React.FC<{
                 { left, width, backgroundColor: tint, minWidth: MIN_CLIP_WIDTH },
                 selected && styles.clipSelected,
                 dragging && styles.clipDragging,
+                pending && styles.clipPending,
             ]}
         >
             <Pressable
                 onPress={onPress}
                 style={styles.clipHit}
                 accessibilityRole="button"
-                accessibilityLabel={`${label}, ${rowLabel}, ${(clip.durationMs / 1000).toFixed(1)} seconds`}
+                accessibilityState={{ busy: pending }}
+                accessibilityLabel={
+                    pending
+                        ? `${label}, ${rowLabel}, saving`
+                        : `${label}, ${rowLabel}, ${(clip.durationMs / 1000).toFixed(1)} seconds`
+                }
             >
                 <Text
                     style={[styles.clipLabel, !selected && styles.clipLabelUnselected]}
@@ -538,7 +574,16 @@ const ClipBar: React.FC<{
                     <View style={[styles.handle, styles.handleRight]} pointerEvents="none" />
                 </>
             )}
-            {onDelete && (
+            {/* A small spinner INSIDE the bar, at the end the clip was
+                dragged by. Not an overlay and not a dimmed timeline: the
+                clip is already in its new place and readable, and the only
+                thing still unknown is whether it stays. */}
+            {pending && (
+                <View style={styles.clipPendingDot} pointerEvents="none">
+                    <ActivityIndicator size="small" color={spinnerColor} />
+                </View>
+            )}
+            {onDelete && !pending && (
                 <Pressable
                     onPress={onDelete}
                     style={styles.remove}
@@ -672,6 +717,21 @@ function useStyles(colors: ReturnType<typeof Colors>) {
                 // fill, so only it gets the reversed-out label.
                 clipLabelUnselected: { color: colors.text },
                 clipHit: { flex: 1, justifyContent: "center" },
+                // ⚠️ Deliberately a LIGHT touch. The first version dimmed
+                // the bar to 0.5, and a clip at half opacity on a tinted
+                // lane reads as disabled — the opposite of the message,
+                // which is "this is your change, it is going through". A
+                // small lift of transparency plus the spinner is enough.
+                clipPending: {
+                    opacity: 0.82,
+                },
+                clipPendingDot: {
+                    position: "absolute",
+                    right: 6,
+                    top: 0,
+                    bottom: 0,
+                    justifyContent: "center",
+                },
                 clipDragging: {
                     shadowColor: "#000",
                     shadowOffset: { width: 0, height: 3 },

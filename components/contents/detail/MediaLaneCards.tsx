@@ -18,13 +18,24 @@ import { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useTheme } from "@react-navigation/native";
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { MediaLane, lanesFor } from "./media-lane";
 import { MEDIA_SPEC } from "./media-spec";
 
 interface Props {
     contentType: ContentType;
     onPick: (lane: MediaLane) => void;
+    /**
+     * The lane whose press is still being acted on, if any.
+     *
+     * ⚠️ "Design with AI" does not open a panel — it looks a film up, creates
+     * one when there is none, and navigates. Two requests, a second or more,
+     * and until this prop existed the card looked exactly as it had before
+     * the press for the whole of it. A press with no visible effect gets
+     * pressed again, and the guard against that is a ref, which by design
+     * causes no re-render: nothing on this screen could show the wait.
+     */
+    busyLane?: MediaLane | null;
 }
 
 interface CardCopy {
@@ -60,7 +71,7 @@ function copyFor(lane: MediaLane, contentType: ContentType): CardCopy {
     }
 }
 
-const MediaLaneCards: React.FC<Props> = ({ contentType, onPick }) => {
+const MediaLaneCards: React.FC<Props> = ({ contentType, onPick, busyLane }) => {
     const theme = useTheme();
     const colors = Colors(theme);
     const { xl } = useBreakpoints();
@@ -71,19 +82,37 @@ const MediaLaneCards: React.FC<Props> = ({ contentType, onPick }) => {
         <View style={styles.row}>
             {lanes.map((lane) => {
                 const { icon, title, sub } = copyFor(lane, contentType);
+                const busy = busyLane === lane;
+                // Only the lane being acted on is disabled. The other card
+                // is a different destination and there is no reason the user
+                // cannot change their mind mid-wait.
                 return (
                     <Pressable
                         key={lane}
-                        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        style={({ pressed }) => [
+                            styles.card,
+                            pressed && styles.pressed,
+                            busy && styles.cardBusy,
+                        ]}
                         onPress={() => onPick(lane)}
+                        disabled={busy}
                         accessibilityRole="button"
-                        accessibilityLabel={title}
+                        accessibilityState={{ disabled: busy, busy }}
+                        accessibilityLabel={busy ? `Opening ${title}` : title}
                     >
                         <View style={styles.iconBadge}>
-                            <FontAwesomeIcon icon={icon} size={16} color={colors.primary} />
+                            {busy ? (
+                                <ActivityIndicator size="small" color={colors.primary} />
+                            ) : (
+                                <FontAwesomeIcon icon={icon} size={16} color={colors.primary} />
+                            )}
                         </View>
+                        {/* The title stays put and the SUBTITLE carries the
+                            state. Swapping the title would move the card's
+                            one landmark at the moment the user is watching
+                            it, which reads as the card being replaced. */}
                         <Text style={styles.title}>{title}</Text>
-                        <Text style={styles.sub}>{sub}</Text>
+                        <Text style={styles.sub}>{busy ? "Opening Design Studio…" : sub}</Text>
                     </Pressable>
                 );
             })}
@@ -96,6 +125,11 @@ function useStyles(colors: ReturnType<typeof Colors>, xl: boolean) {
         row: {
             flexDirection: xl ? "row" : "column",
             gap: 12,
+        },
+        // Dimmed rather than greyed out: the card is still the thing being
+        // acted on, and a disabled-looking card reads as "not available".
+        cardBusy: {
+            opacity: 0.65,
         },
         card: {
             flex: xl ? 1 : undefined,

@@ -92,6 +92,12 @@ interface MediaStageProps {
     designV3Ref?: IContentDesignV3Ref;
     /** Open Design Studio on this post's film, creating one if it has none. */
     onOpenDesign: () => void;
+    /**
+     * True while that is happening. Opening the studio is a lookup and
+     * sometimes a creation — two requests — and without this the card looked
+     * untouched for the whole of it.
+     */
+    openingDesign?: boolean;
     /** Clear the media (and unlink the film) back to the empty state. */
     onClearMedia: () => void;
     /** When true the media is read-only (content is scheduled or posted). */
@@ -113,6 +119,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
     source,
     designV3Ref,
     onOpenDesign,
+    openingDesign,
     onClearMedia,
     readOnly = false,
 }) => {
@@ -564,15 +571,28 @@ const MediaStage: React.FC<MediaStageProps> = ({
         const w = Math.max(Math.min(stageWidth || MAX_PREVIEW_H * aspect, MAX_PREVIEW_H * aspect), 0);
         const h = aspect > 0 ? w / aspect : 0;
 
+        // The second way into the studio, shown once the post HAS a film.
+        // It opens through exactly the same lookup as the lane card, so it
+        // waits exactly as long and needs to say so in the same way.
         const openBtn = (label: string) => (
             <Pressable
-                style={({ pressed }) => [styles.laneBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                    styles.laneBtn,
+                    pressed && styles.pressed,
+                    openingDesign && styles.laneBtnBusy,
+                ]}
                 onPress={onOpenDesign}
+                disabled={openingDesign}
                 accessibilityRole="button"
-                accessibilityLabel={label}
+                accessibilityState={{ disabled: !!openingDesign, busy: !!openingDesign }}
+                accessibilityLabel={openingDesign ? "Opening Design Studio" : label}
             >
-                <FontAwesomeIcon icon={faWandMagicSparkles} size={12} color={colors.primary} />
-                <Text style={styles.laneBtnText}>{label}</Text>
+                {openingDesign ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                    <FontAwesomeIcon icon={faWandMagicSparkles} size={12} color={colors.primary} />
+                )}
+                <Text style={styles.laneBtnText}>{openingDesign ? "Opening…" : label}</Text>
             </Pressable>
         );
 
@@ -726,7 +746,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
             }
             return (
                 <>
-                    <MediaLaneCards contentType={contentType} onPick={pickLane} />
+                    <MediaLaneCards contentType={contentType} onPick={pickLane} busyLane={openingDesign ? "design" : null} />
                     <View style={styles.laneActionRow}>{libraryBtn()}</View>
                 </>
             );
@@ -1169,6 +1189,11 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             justifyContent: "center",
             flexWrap: "wrap",
             gap: 10,
+        },
+        // Dimmed, not hidden: the label still has to be readable while it
+        // waits, or the busy state is a flicker of empty space.
+        laneBtnBusy: {
+            opacity: 0.6,
         },
         laneBtn: {
             flexDirection: "row",
