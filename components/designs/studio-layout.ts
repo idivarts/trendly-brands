@@ -47,8 +47,12 @@ export interface DesignClip {
     /** How far INTO the source file this clip starts — the trim point.
      *  Not a position on the timeline. */
     mediaStartMs?: number;
-    /** Gain, where 1 is 0 dB. ⚠️ ABSENT means the film did not say, which
-     *  reads as 1 — it does NOT mean silence. */
+    /** Gain, where 1 is 0 dB and the renderer boosts to 3.98 (+12 dB).
+     *  ⚠️ ABSENT means the film did not say, which reads as 1. A present
+     *  0 is a deliberate silence and must be drawn as one — the two are
+     *  different, which is why the backend reports this as a pointer. So
+     *  `volume ?? 1`, never `volume || 1`: the second mutes nothing and
+     *  un-mutes everything the film deliberately silenced. */
     volume?: number;
     fadeInMs?: number;
     fadeOutMs?: number;
