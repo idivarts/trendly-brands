@@ -49,8 +49,13 @@ export type PendingOp = PendingOpInput & { id: number };
 export interface OptimisticTimeline {
     /** What to draw. */
     clips: DesignClip[];
-    /** Element ids with an unsettled edit — drawn as pending. */
-    pending: Set<string>;
+    /**
+     * Element ids with an unsettled edit — drawn as pending.
+     *
+     * Read-only: the empty case is a shared frozen instance, so a caller
+     * that added to it would mark a clip pending on every timeline at once.
+     */
+    pending: ReadonlySet<string>;
 }
 
 /**
@@ -66,7 +71,16 @@ export function applyPending(serverClips: DesignClip[], ops: PendingOp[]): Optim
     if (ops.length === 0) {
         // The common case by far, and a new array every render would make
         // every memo below this one miss. Hand back the same reference.
-        return { clips: serverClips, pending: EMPTY };
+        //
+        // ⚠️ A FRESH set, unlike the clips, which are handed back by
+        // reference. Sharing one empty instance was the first attempt and
+        // `Object.freeze` does not make it safe: a Set keeps its contents in
+        // internal slots rather than own properties, so freezing it is a
+        // no-op and `.add` still works. A shared instance plus one stray
+        // `add` would mark a clip pending on every timeline for the rest of
+        // the session. This runs inside a useMemo, so the allocation happens
+        // when the clips change and not on every render.
+        return { clips: serverClips, pending: new Set() };
     }
 
     const pending = new Set<string>();
@@ -103,8 +117,6 @@ export function applyPending(serverClips: DesignClip[], ops: PendingOp[]): Optim
     );
     return { clips: sorted, pending };
 }
-
-const EMPTY: Set<string> = new Set();
 
 /**
  * Whether the server's answer has caught up with an edit, so the edit can be

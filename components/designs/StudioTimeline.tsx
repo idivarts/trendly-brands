@@ -93,7 +93,7 @@ export interface StudioTimelineProps {
      * clip that reverts has visibly gone back rather than silently never
      * arrived.
      */
-    pendingClipIds?: Set<string>;
+    pendingClipIds?: ReadonlySet<string>;
 }
 
 const TRACK_LABEL_WIDTH = 108;
@@ -364,8 +364,20 @@ const StudioTimeline: React.FC<StudioTimelineProps> = ({
                                             if (clip.kind === "scene") onSelectScene(clip.elementId);
                                             onSelectClip?.(clip);
                                         }}
+                                        // ⚠️ `!busy` belongs here for the same
+                                        // reason the + and the lane tap carry
+                                        // `disabled={busy}` and the drag
+                                        // refuses in onBegin: two edits racing
+                                        // produce two revisions and the first
+                                        // is lost. Without it, an optimistic
+                                        // delete pressed during another edit
+                                        // removes the clip, is refused by
+                                        // act()'s own guard before any toast,
+                                        // and puts it back — a clip that
+                                        // deletes itself and returns, with no
+                                        // explanation anywhere.
                                         onDelete={
-                                            selected && onDeleteClip && clip.kind !== "scene"
+                                            selected && !busy && onDeleteClip && clip.kind !== "scene"
                                                 ? () => onDeleteClip(clip)
                                                 : null
                                         }

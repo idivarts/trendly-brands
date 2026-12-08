@@ -143,3 +143,21 @@ describe("retireSettled", () => {
         expect(retireSettled(SERVER, [])).toEqual([]);
     });
 });
+
+describe("the empty case", () => {
+    it("is a fresh set each time, not one shared instance", () => {
+        // ⚠️ The first version returned a module-level Set and tried to make
+        // that safe with Object.freeze. It is not safe: a Set keeps its
+        // contents in internal slots, not own properties, so freezing is a
+        // no-op and `.add` still mutates it — which would have marked a clip
+        // pending on every timeline in the session. The clips are shared by
+        // reference (that is what keeps the memos below from missing); the
+        // set is not.
+        const a = applyPending(SERVER, []);
+        const b = applyPending(SERVER, []);
+        expect(a.pending).not.toBe(b.pending);
+        expect(a.clips).toBe(b.clips);
+        (a.pending as Set<string>).add("hero");
+        expect(b.pending.size).toBe(0);
+    });
+});
