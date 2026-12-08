@@ -302,9 +302,10 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
 
                         {!written && (
                             <Text style={styles.note}>
-                                Writing a film is the most expensive thing on this screen: it
-                                drafts the film, runs the renderer's gate on it and repairs what
-                                the gate refuses, so it spends several times a chat message.
+                                Writing a film is by far the most expensive thing on this
+                                screen: it drafts the film, runs the renderer's gate on it and
+                                repairs what the gate refuses, so one film can use a large part
+                                of a month's allowance — not a few chat messages' worth.
                                 Previewing it afterwards is free.
                             </Text>
                         )}
