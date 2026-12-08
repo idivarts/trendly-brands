@@ -591,10 +591,17 @@ const CreateContentScreen = () => {
     // window. Keeping it out of the callback's deps also makes `openStudio`
     // stable, which matters because the ⋯ menu memoises it.
     const openingStudio = useRef(false);
+    // ⚠️ A SECOND flag, for the pixels, and it does not replace the ref above.
+    // The ref is read and set synchronously, which is the only thing that
+    // closes the double-tap window — but a ref causes no re-render, so the
+    // press had no visible effect at all while two requests ran. State alone
+    // cannot guard the race; a ref alone cannot show it. Both.
+    const [openingDesign, setOpeningDesign] = useState(false);
     const openStudio = useCallback(async () => {
         const brandId = selectedBrand?.id;
         if (!contentId || !brandId || openingStudio.current) return;
         openingStudio.current = true;
+        setOpeningDesign(true);
         try {
             const base = `/api/design/brands/${brandId}/designs`;
             const found = await HttpWrapper.fetch(
@@ -607,7 +614,7 @@ const CreateContentScreen = () => {
                 const made = await HttpWrapper.fetch(base, {
                     method: "POST",
                     headers: { "content-type": "application/json" },
-                    body: JSON.stringify(newDesignBody(contentType, contentId)),
+                    body: JSON.stringify(newDesignBody(contentType, contentId, title)),
                 });
                 id = (await made.json())?.design?.id ?? null;
             }
@@ -637,8 +644,13 @@ const CreateContentScreen = () => {
             Toaster.error("Couldn't open Design Studio", reason);
         } finally {
             openingStudio.current = false;
+            // Left ON through a successful push would be the alternative, so
+            // the card still reads as busy while the studio route mounts —
+            // but this screen stays mounted behind the push, and coming BACK
+            // to it would then show a card spinning for ever.
+            setOpeningDesign(false);
         }
-    }, [selectedBrand?.id, contentId, contentType, router]);
+    }, [selectedBrand?.id, contentId, contentType, title, router]);
     const isReel = contentType === "reel";
     // Reel and landscape video are both "filmed" pieces: the script is an
     // optional production document, so it moves off the page into a modal opened
@@ -2085,6 +2097,7 @@ const CreateContentScreen = () => {
                                     source={seedItem?.source}
                                     designV3Ref={seedItem?.designV3Ref}
                                     onOpenDesign={openStudio}
+                                    openingDesign={openingDesign}
                                     onClearMedia={handleClearMedia}
                                     readOnly={locked}
                                 />

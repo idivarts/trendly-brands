@@ -26,6 +26,7 @@
  * the AI had already written a film at the wrong shape.
  */
 import { ContentType } from "@/components/content-calendar/types";
+import { designNameFromText } from "@/components/designs/design-naming";
 import { canonicalSize } from "./media-spec";
 
 /** The fields of a design this module needs. Deliberately minimal. */
@@ -60,13 +61,25 @@ function stamp(d: LinkedDesign): number {
     return d.updatedAt ?? d.createdAt ?? 0;
 }
 
-/** The body for creating a design linked to a post of this type. */
-export function newDesignBody(contentType: ContentType, contentId: string) {
+/** The fallback when a post has no title to borrow. */
+export const UNTITLED_POST_DESIGN = "Design for this post";
+
+/**
+ * The body for creating a design linked to a post of this type.
+ *
+ * ⚠️ `contentTitle` is what makes the name mean anything. The comment below
+ * has said "named after the post" since this file was written, and the value
+ * under it was the constant "Design for this post" — so every film a brand
+ * made from a post arrived in a brand-wide list under the same name, and the
+ * list could not be used to find one. Passing the title is the whole fix;
+ * the fallback is only for an untitled post.
+ */
+export function newDesignBody(contentType: ContentType, contentId: string, contentTitle?: string) {
     const { width, height } = canonicalSize(contentType);
     return {
         // Named after the post, not "Untitled design": the studio's list is
         // brand-wide, so a film made from a post needs to say which one.
-        name: "Design for this post",
+        name: designNameFromText(contentTitle, UNTITLED_POST_DESIGN),
         contentId,
         width,
         height,

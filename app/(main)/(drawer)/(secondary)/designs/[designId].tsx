@@ -53,6 +53,14 @@ import Colors from "@/shared-uis/constants/Colors";
 import { withAlpha } from "@/utils/color";
 import { useTheme } from "@react-navigation/native";
 import { selectionLabel, type Selection } from "@/components/designs/selection";
+import {
+    PendingOp,
+    PendingOpInput,
+    applyPending,
+    retireSettled,
+} from "@/components/designs/optimistic-timeline";
+import { designNameFromText, isPlaceholderName } from "@/components/designs/design-naming";
+import LoadingStripe from "@/components/designs/LoadingStripe";
 import type { Focus } from "@/types/focus";
 import { useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -114,6 +122,20 @@ interface Design extends DesignStatusFields {
 }
 
 const POLL_MS = 5000;
+
+/**
+ * How long an unconfirmed timeline edit may stay on screen.
+ *
+ * It is a BACKSTOP, not a timeout: an edit normally disappears the moment
+ * the reload agrees with it, well inside a second. This only catches the
+ * case where the server stored something DIFFERENT from what was asked —
+ * a drag clamped into a legal window, say — which succeeds, never agrees,
+ * and would otherwise leave the clip marked pending until the screen closed.
+ */
+const OPTIMISTIC_BACKSTOP_MS = 8000;
+
+/** A stable empty array, so `applyPending` can return its input unchanged. */
+const EMPTY_CLIPS: DesignClip[] = [];
 
 /** Which pane a phone is showing, since three columns do not fit one. */
 type MobilePane = "brief" | "stage" | "layers";
@@ -234,6 +256,12 @@ const DesignDetail = () => {
             }
         } catch {
             /* A failed poll is not worth a toast; the next one usually works. */
+        } finally {
+            // ⚠️ In `finally`, so a FAILED first read also ends the loading
+            // state. Otherwise a design that cannot be fetched shows the
+            // loading bar for ever, which says "nearly there" about
+            // something that is never arriving.
+            setLoadedOnce(true);
         }
     }, [brandId, designId]);
 
@@ -291,6 +319,74 @@ const DesignDetail = () => {
         const t = setInterval(load, POLL_MS);
         return () => clearInterval(t);
     }, [design, load]);
+
+    // ── Edits the user has made and the server has not confirmed ─────────
+    // See components/designs/optimistic-timeline.ts for why this exists at
+    // all. In short: act() posts, awaits, reloads — and for that whole round
+    // trip the timeline drew the PREVIOUS state, so a drag snapped back and
+    // then, a second later, moved. The only available reading was that the
+    // drag had failed.
+    // ── Has the first read landed? ───────────────────────────────────────
+    // There was no loading state on this screen at all: `design` was simply
+    // undefined until the fetch resolved, so an empty player, an empty
+    // timeline and an empty layer tree were indistinguishable from a design
+    // that genuinely had nothing in it. People waited without knowing they
+    // were waiting, or concluded the film had been lost.
+    //
+    // Deliberately NOT a blocking overlay. The brief box is usable before
+    // the film arrives, and covering a screen that is already readable to
+    // report a read that usually takes under a second is worse than the
+    // silence it replaces.
+    const [loadedOnce, setLoadedOnce] = useState(false);
+
+    const [pendingOps, setPendingOps] = useState<PendingOp[]>([]);
+    // Monotonic, so two edits to the same clip are two ops. Retiring the
+    // first must not retire the second.
+    const nextOpId = useRef(1);
+
+    /**
+     * Draw the edit now; keep it until the server's own answer agrees, or
+     * take it back visibly if it never does.
+     *
+     * ⚠️ The op is NOT retired when the request resolves. act() reloads
+     * after the POST, so there is a window where the call has succeeded and
+     * the clips in hand are still the old ones — dropping the op there is
+     * the same flicker in a smaller form. It is retired by the effect below,
+     * on the reload that agrees with it.
+     */
+    const optimistically = useCallback(
+        async (op: PendingOpInput, run: () => Promise<boolean | undefined>) => {
+            const id = nextOpId.current++;
+            setPendingOps((ops) => [...ops, { ...op, id }]);
+            const drop = () => setPendingOps((ops) => ops.filter((o) => o.id !== id));
+            // A backend that CLAMPS the window into a legal one disagrees
+            // with the optimistic position for ever, and the clip would sit
+            // marked pending until the screen was closed. The timer is the
+            // backstop: whatever happened, the server's own answer is what
+            // is on screen a few seconds later.
+            // ⚠️ NOT cleared when the request succeeds, which is the whole
+            // point of it. A clamp succeeds — 200, stored, different — so
+            // clearing the timer on success would disarm the backstop in
+            // precisely the case it exists for and leave the clip pending
+            // until the screen closed. It is cleared only when the op has
+            // already been dropped; otherwise it outlives the request and
+            // `drop` is harmless once the retire effect has removed the op.
+            const backstop = setTimeout(drop, OPTIMISTIC_BACKSTOP_MS);
+            try {
+                const ok = await run();
+                if (!ok) {
+                    drop();
+                    clearTimeout(backstop);
+                }
+                return ok;
+            } catch {
+                drop();
+                clearTimeout(backstop);
+                return false;
+            }
+        },
+        []
+    );
 
     const act = useCallback(
         async (
@@ -448,34 +544,48 @@ const DesignDetail = () => {
     // to say here: `act` reloads the document either way.
     const retimeClip = useCallback(
         (clip: { elementId: string }, window: ClipWindow) =>
-            act(
-                "structure",
+            optimistically(
                 {
-                    op: "clip-retime",
-                    clipId: clip.elementId,
+                    kind: "retime",
+                    elementId: clip.elementId,
                     startMs: window.startMs,
                     durationMs: window.durationMs,
                 },
-                () => {},
-                "Couldn't move that",
-                (message) => Toaster.error("Couldn't move that", message)
+                () =>
+                    act(
+                        "structure",
+                        {
+                            op: "clip-retime",
+                            clipId: clip.elementId,
+                            startMs: window.startMs,
+                            durationMs: window.durationMs,
+                        },
+                        () => {},
+                        "Couldn't move that",
+                        (message) => Toaster.error("Couldn't move that", message)
+                    )
             ),
-        [act]
+        [act, optimistically]
     );
 
     const deleteClip = useCallback(
         (clip: { elementId: string; label?: string }) =>
-            act(
-                "structure",
-                { op: "clip-delete", clipId: clip.elementId },
-                () => {
-                    setSelectedClipId(null);
-                    Toaster.success("Removed", `${clip.label || clip.elementId} is out of the film.`);
-                },
-                "Couldn't remove that",
-                (message) => Toaster.error("Couldn't remove that", message)
+            optimistically({ kind: "delete", elementId: clip.elementId }, () =>
+                act(
+                    "structure",
+                    { op: "clip-delete", clipId: clip.elementId },
+                    () => {
+                        setSelectedClipId(null);
+                        Toaster.success(
+                            "Removed",
+                            `${clip.label || clip.elementId} is out of the film.`
+                        );
+                    },
+                    "Couldn't remove that",
+                    (message) => Toaster.error("Couldn't remove that", message)
+                )
             ),
-        [act]
+        [act, optimistically]
     );
 
     // ── Putting something at a moment ────────────────────────────────────
@@ -597,13 +707,34 @@ const DesignDetail = () => {
             Toaster.error("Tell it what to make", "Describe the film in a sentence or two.");
             return;
         }
+        // ── The first prompt names the film ──────────────────────────────
+        // The studio's list is brand-wide, so a column of "Untitled design"
+        // rows cannot be used to find anything. The brief is the best name
+        // available and the user has just typed it.
+        //
+        // Only while the name is still one the SYSTEM chose — never over a
+        // name a person typed — and fired alongside the job rather than
+        // waiting for it, because the row should read correctly the moment
+        // they leave the screen, which they are told they can do.
+        // ⚠️ `loadedOnce` is load-bearing, not belt-and-braces.
+        // isPlaceholderName(undefined) is TRUE — correctly, since a design
+        // with no name is unnamed — and `design` is undefined until the
+        // first read lands. The brief box is deliberately usable before
+        // then (that is the whole point of the non-blocking stripe), so
+        // without this a user who types a brief and presses go while the
+        // film is still arriving would have a design they HAD named
+        // renamed out from under them.
+        if (loadedOnce && isPlaceholderName(design?.name)) {
+            const named = designNameFromText(text, "");
+            if (named) rename(named);
+        }
         return act(
             "author",
             { brief: text },
             () => Toaster.success("Writing your design", "You can leave this page — we'll finish it."),
             "Couldn't start writing"
         );
-    }, [brief, act]);
+    }, [brief, act, design?.name, loadedOnce, rename]);
 
     const preview = useCallback(
         () => act("preview", undefined, () => undefined, "Couldn't start the preview"),
@@ -715,8 +846,22 @@ const DesignDetail = () => {
     const effectiveGate = resolveDesignGate(gate, tokens.state);
     const aspect = designAspect(design);
     const scenes = design?.scenes;
-    const clips = design?.clips;
+    const serverClips = design?.clips;
+    // What the user asked for, over what the server last said. Identical to
+    // `serverClips` — the same array, so nothing below re-renders — whenever
+    // nothing is in flight, which is almost always.
+    const { clips, pending: pendingClipIds } = useMemo(
+        () => applyPending(serverClips ?? EMPTY_CLIPS, pendingOps),
+        [serverClips, pendingOps]
+    );
     const totalMs = timelineDurationMs(design?.durationMs, scenes, clips);
+
+    // Retire an edit once the server's own answer carries it. Keyed on the
+    // clips themselves, so it runs on every reload and on nothing else.
+    useEffect(() => {
+        if (pendingOps.length === 0) return;
+        setPendingOps((ops) => retireSettled(serverClips ?? EMPTY_CLIPS, ops));
+    }, [serverClips, pendingOps.length]);
 
     // What the collapsed strip reports, so hiding the timeline does not
     // hide the fact that there is something in it.
@@ -822,6 +967,7 @@ const DesignDetail = () => {
                     })
                 }
                 busy={submitting}
+                pendingClipIds={pendingClipIds}
             />
             {addAt && (
                 <TimelineAddBar
@@ -1120,13 +1266,23 @@ const DesignDetail = () => {
     return (
         <AppLayout>
             <PageHeader
-                title={design?.name || "Design"}
+                title={design?.name || (loadedOnce ? "Design" : "Loading…")}
                 onTitleChange={rename}
-                subtitle={status.bad ? status.text : status.detail}
+                subtitle={
+                    loadedOnce
+                        ? status.bad
+                            ? status.text
+                            : status.detail
+                        : "Fetching this design — what you can see is not final yet."
+                }
                 showBackButton
                 mobileActions="all"
                 workflowActionButtons={renderAction ? [renderAction] : undefined}
             />
+            {/* Under the header, across the whole page, so it is visible
+                from the brief box, the stage and the timeline alike —
+                without covering any of them. */}
+            <LoadingStripe visible={!loadedOnce} label="Loading this design" />
 
             {xl ? (
                 <View style={styles.desktop}>
