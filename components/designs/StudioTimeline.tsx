@@ -115,6 +115,9 @@ const CLIP_TINT: Record<ClipKind, { token: ClipTintToken; alpha: number }> = {
     music: { token: "yellow", alpha: 0.35 },
     sound: { token: "yellow", alpha: 0.22 },
     captions: { token: "pink", alpha: 0.2 },
+    // A nested composition is a rectangle of film, so it reads as one: the
+    // picture row's tint, a shade stronger because it holds a whole design.
+    composition: { token: "primary", alpha: 0.28 },
 };
 
 /**

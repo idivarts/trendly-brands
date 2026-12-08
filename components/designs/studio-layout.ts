@@ -44,6 +44,24 @@ export interface DesignClip {
     durationMs: number;
     label?: string;
     src?: string;
+    /** How far INTO the source file this clip starts — the trim point.
+     *  Not a position on the timeline. */
+    mediaStartMs?: number;
+    /** Gain, where 1 is 0 dB and the renderer boosts to 3.98 (+12 dB).
+     *  ⚠️ ABSENT means the film did not say, which reads as 1. A present
+     *  0 is a deliberate silence and must be drawn as one — the two are
+     *  different, which is why the backend reports this as a pointer. So
+     *  `volume ?? 1`, never `volume || 1`: the second mutes nothing and
+     *  un-mutes everything the film deliberately silenced. */
+    volume?: number;
+    fadeInMs?: number;
+    fadeOutMs?: number;
+    /** The volume envelope, in the order it plays. `ms` is from the start
+     *  of the CLIP, not of the film. A summary: the renderer allows far
+     *  more points than are kept here. */
+    volumeLane?: { ms: number; v: number }[];
+    /** The nested composition this clip plays, for kind "composition". */
+    compositionSrc?: string;
 }
 
 export type ClipKind =
@@ -53,7 +71,9 @@ export type ClipKind =
     | "voice"
     | "music"
     | "sound"
-    | "captions";
+    | "captions"
+    // Another composition played as one clip — "a design is one clip".
+    | "composition";
 
 /** One row of the timeline, with the clips that sit on it. */
 export interface TimelineTrack {
@@ -79,6 +99,7 @@ const ROW_LABEL: Record<ClipKind, string> = {
     music: "Music",
     sound: "Sound",
     captions: "Captions",
+    composition: "Pictures",
 };
 
 /**
