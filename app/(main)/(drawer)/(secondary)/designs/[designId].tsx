@@ -34,6 +34,10 @@ import {
     type DesignStatusFields,
 } from "@/components/designs/design-status";
 import {
+    audioNotice,
+    type DesignAudioFields,
+} from "@/components/designs/design-audio";
+import {
     sceneAt,
     timelineDurationMs,
     timelineTracks,
@@ -107,7 +111,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "
  */
 
 /** A design as the detail endpoint returns it. */
-interface Design extends DesignStatusFields {
+interface Design extends DesignStatusFields, DesignAudioFields {
     id: string;
     name: string;
     contentId?: string;
@@ -1062,7 +1066,7 @@ const DesignDetail = () => {
     // page header showed and the chat did not, so a preparation looked
     // like nothing happening — or the failure and the action that clears
     // it.
-    const composerNotice =
+    const statusStrip =
         !status.busy && !status.bad ? null : (
             <View style={[styles.notice, status.bad && styles.noticeBad]}>
                 {status.busy ? (
@@ -1087,6 +1091,43 @@ const DesignDetail = () => {
                     </Pressable>
                 )}
             </View>
+        );
+
+    // ── What will sound wrong, over the box they type in ────────────────
+    // The same strip as the one above, because it answers the same question
+    // in the same place: something about this film is not right and here is
+    // what. It is NOT folded into designStatus, because every state that
+    // reports carries "busy" or "bad" and a "Try again" button — and this
+    // film is finished, renders, and would reach the same answer if prepared
+    // again. See components/designs/design-audio.ts.
+    //
+    // A warning, not a block: the Render button is untouched. The reasoning
+    // is written down at AUDIO_WARNINGS_BLOCK_RENDER.
+    const soundNotice = audioNotice(design);
+    const audioStrip = !soundNotice ? null : (
+        <View style={[styles.notice, styles.noticeWarn]}>
+            <View style={[styles.noticeDot, styles.noticeDotWarn]} />
+            <View style={styles.noticeBody}>
+                <Text style={styles.noticeTitle}>{soundNotice.title}</Text>
+                {soundNotice.lines.map((line, i) => (
+                    <Text key={`${i}-${line}`} style={styles.noticeText}>
+                        {line}
+                    </Text>
+                ))}
+            </View>
+        </View>
+    );
+
+    // Both strips, the state of the work first and then what will sound
+    // wrong — so the line nearest the composer is the one about the film
+    // itself, which in the ordinary case (nothing running, nothing failed)
+    // is the only one there is.
+    const composerNotice =
+        !statusStrip && !audioStrip ? null : (
+            <>
+                {statusStrip}
+                {audioStrip}
+            </>
         );
 
     // ⚠️ Not before the route has resolved. useLocalSearchParams returns {}
@@ -1517,12 +1558,27 @@ function useStyles(colors: ReturnType<typeof Colors>) {
                     backgroundColor: colors.tag,
                 },
                 noticeBad: { backgroundColor: withAlpha(colors.primary, 0.1) },
+                // A sound warning is not a failure, so it is not the primary
+                // tint the failure strip uses. Yellow reads as "look at this"
+                // rather than "this is broken", which is exactly the claim.
+                noticeWarn: { backgroundColor: withAlpha(colors.yellow, 0.12) },
                 noticeDot: {
                     width: 7,
                     height: 7,
                     marginTop: 5,
                     borderRadius: 4,
                     backgroundColor: colors.red,
+                },
+                noticeDotWarn: { backgroundColor: colors.yellow },
+                // The sound strip stacks a headline over one line per
+                // finding, so its text needs a column of its own — the
+                // failure strip is a single sentence and a button in a row.
+                noticeBody: { flex: 1, gap: 2 },
+                noticeTitle: {
+                    fontSize: fs(11),
+                    lineHeight: lh(16),
+                    fontWeight: "600",
+                    color: colors.text,
                 },
                 noticeText: {
                     flex: 1,
