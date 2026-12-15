@@ -1,8 +1,10 @@
 import { CalendarItem } from "@/components/content-calendar/types";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { Platform } from "@/shared-libs/firestore/trendly-pro/constants/platform";
-import { IContentPublishResult, IImageGeneration, IPlatformOptions } from "@/shared-libs/firestore/trendly-pro/models/contents";
+import { IContentPublishResult, IImageGeneration, IPlatformOptions, IViralityScore } from "@/shared-libs/firestore/trendly-pro/models/contents";
 import { IContentAudio, IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+import { IContentCompositionRef } from "@/shared-libs/firestore/trendly-pro/models/composition";
 // Type-only: media-lane pulls in MEDIA_SPEC, which transitively imports this
 // file. `import type` is erased, so this adds no runtime import cycle.
 import type { MediaSource } from "./detail/media-lane";
@@ -117,6 +119,19 @@ export interface ContentItem extends CalendarItem {
      */
     source?: MediaSource;
     designRef?: IContentDesignRef;
+    /**
+     * Pointer to the authored timeline. Absent on every content nobody has
+     * opened the timeline on, which still renders through `designRef` as a
+     * one-clip composition — so this is "somebody arranged clips", not "this
+     * content predates timelines".
+     */
+    compositionRef?: IContentCompositionRef;
+    /**
+     * Pointer to this post's Design Studio v3 film. Unrelated to the two
+     * above: those point at revisions stored UNDER the content, while a v3
+     * design is its own document that merely carries this content's id.
+     */
+    designV3Ref?: IContentDesignV3Ref;
     audio?: IContentAudio;
     /** Target connected accounts for publish / schedule (Phase 4). */
     destinations?: SocialDestination[];
@@ -140,6 +155,17 @@ export interface ContentItem extends CalendarItem {
      * `IContent.publishResults`.
      */
     publishResults?: IContentPublishResult[];
+    /**
+     * Latest virality score for `script`, written by the backend scorer.
+     * Read-only here — the panel re-scores through the API rather than editing
+     * this. Mirrors `IContent.viralityScore`.
+     */
+    viralityScore?: IViralityScore;
+    /**
+     * Latest virality score for the DESIGN. Same shape, different subject —
+     * see {@link IContent.designScore}.
+     */
+    designScore?: IViralityScore;
     isArchived: boolean;
     createdAt: string;
 }

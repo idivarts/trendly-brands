@@ -1,4 +1,5 @@
 import { canAccessNav } from "@/constants/Access";
+import { track } from "@/shared-libs/utils/analytics";
 import { useAuthContext } from "@/contexts";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useOrganizationContext } from "@/contexts/organization-context.provider";
@@ -26,6 +27,7 @@ import {
     faGem,
     faHandshake,
     faLock,
+    faFilm,
     faPalette,
     faPenToSquare,
     faPeopleGroup,
@@ -239,7 +241,21 @@ const Menu = () => {
         return () => sub.remove();
     }, [activeHub]);
 
-    const navigate = (href: Href) => {
+    /**
+     * Every menu row and org row goes through here, which is why one call
+     * covers the whole mobile menu — present and future entries alike.
+     *
+     * `locked` is reported BEFORE bailing out: a tap on a plan-gated row is
+     * the strongest intent signal in the menu, and it used to produce nothing
+     * because a locked row had no onPress at all.
+     */
+    const navigate = (href: Href, locked = false) => {
+        track("menu_item_clicked", {
+            item: String(href),
+            surface: "menu_mobile",
+            locked,
+        });
+        if (locked) return;
         // @ts-ignore — Href union is wider than the typed routes
         router.push(href);
     };
@@ -297,7 +313,7 @@ const Menu = () => {
                                     key={item.id}
                                     item={item}
                                     theme={theme}
-                                    onPress={() => navigate(item.href)}
+                                    onPress={() => navigate(item.href, !!item.locked)}
                                 />
                             ))}
                         </View>
@@ -349,11 +365,24 @@ const Menu = () => {
 
             {/* Quick actions */}
             <View style={styles.quickRow}>
+                {/* Renamed to match the web drawer, where "Playground" is now
+                    the SECTION holding both AI surfaces rather than the name
+                    of the chat itself. */}
                 <QuickChip
                     icon={faWandMagicSparkles}
-                    label="Playground"
+                    label="AI Chat"
                     theme={theme}
                     onPress={() => navigate("/playground")}
+                />
+                {/* "Design", not "Design Studio": four chips share one row at
+                    flex: 1, so on a 375pt screen each gets about 85pt and the
+                    longer label wraps to two lines against three single-line
+                    neighbours. The web drawer has room for the full name. */}
+                <QuickChip
+                    icon={faFilm}
+                    label="Design"
+                    theme={theme}
+                    onPress={() => navigate("/designs")}
                 />
                 <QuickChip
                     icon={faComment}
@@ -376,7 +405,13 @@ const Menu = () => {
                         key={hub.key}
                         hub={hub}
                         theme={theme}
-                        onPress={() => setActiveHub(hub.key)}
+                        onPress={() => {
+                            // Opening a hub is intent in its own right — the
+                            // user is browsing for a capability before any
+                            // item is picked, and often without picking one.
+                            track("menu_hub_opened", { hub: hub.key });
+                            setActiveHub(hub.key);
+                        }}
                     />
                 ))}
             </View>
@@ -498,7 +533,10 @@ const ItemRow: React.FC<{
     const disabled = !!item.locked;
     return (
         <Pressable
-            onPress={disabled ? undefined : onPress}
+            // Always pressable, even when locked: the handler reports the tap
+            // and then declines to navigate. Withholding onPress made the
+            // highest-intent taps in the menu invisible.
+            onPress={onPress}
             style={({ pressed }) => [
                 styles.itemRow,
                 pressed && !disabled && styles.itemRowPressed,

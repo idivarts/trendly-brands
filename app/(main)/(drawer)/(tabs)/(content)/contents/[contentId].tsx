@@ -1,4 +1,6 @@
+import type { ContentOrigin } from "@/shared-constants/analytics-events";
 import { track } from "@/shared-libs/utils/analytics";
+import { goToConnectedAccounts } from "@/utils/social-navigation";
 import { CONTENT_TYPE_LABELS, ContentType } from "@/components/content-calendar/types";
 import ContentCommentsPanel from "@/components/contents/ContentCommentsPanel";
 import ContentActionsMenu from "@/components/contents/detail/ContentActionsMenu";
@@ -7,8 +9,6 @@ import HandoffCard from "@/components/contents/detail/HandoffCard";
 import SectionLabel from "@/components/contents/detail/SectionLabel";
 import { MEDIA_SPEC } from "@/components/contents/detail/media-spec";
 import MediaStage from "@/components/contents/detail/MediaStage";
-import DesignStage from "@/components/contents/detail/design-stage/DesignStage";
-import { useDesignPreview } from "@/components/contents/detail/design-stage/use-design-preview";
 import NoSocialsModal from "@/components/contents/detail/NoSocialsModal";
 import PostingSummary from "@/components/contents/detail/PostingSummary";
 import PreviewPanel from "@/components/contents/detail/PreviewPanel";
@@ -21,6 +21,9 @@ import {
 } from "@/components/contents/detail/schedule-presets";
 import PublishStatusPanel from "@/components/contents/detail/PublishStatusPanel";
 import ScriptEditor from "@/components/contents/detail/ScriptEditor";
+import ViralityPanel from "@/components/contents/detail/ViralityPanel";
+import { sameScript } from "@/components/contents/detail/script-stats";
+import HookLadderCard from "@/components/contents/detail/HookLadderCard";
 import UnsavedChangesModal from "@/components/contents/detail/UnsavedChangesModal";
 import PlatformOptionsSection from "@/components/contents/detail/platform-fields/PlatformOptionsSection";
 import VariationEditor from "@/components/contents/detail/VariationEditor";
@@ -66,7 +69,8 @@ import { isFormatPlatformCompatible } from "@/shared-libs/firestore/trendly-pro/
 import { ALL_PLATFORMS, Platform as ContentPlatform, PlatformEnum } from "@/shared-libs/firestore/trendly-pro/constants/platform";
 import { variationSpecForPlatform } from "@/shared-libs/firestore/trendly-pro/constants/platform-fields";
 import { effectiveContentForPlatform, VariationOverridableField } from "@/shared-libs/firestore/trendly-pro/models/variations";
-import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
+import { newDesignBody, pickDesignForContent } from "@/components/contents/detail/design-v3";
+import { HttpError, HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import { useConfirmationModel } from "@/shared-uis/components/ConfirmationModal";
 import Toaster from "@/shared-uis/components/toaster/Toaster";
 import Colors from "@/shared-uis/constants/Colors";
@@ -138,6 +142,7 @@ const CreateContentScreen = () => {
         type: paramType,
         date: paramDate,
         tab: paramTab,
+        origin: paramOrigin,
     } = useLocalSearchParams<{
         contentId: string;
         title?: string;
@@ -145,8 +150,26 @@ const CreateContentScreen = () => {
         type?: string;
         date?: string;
         tab?: string;
+        origin?: string;
     }>();
     const styles = useStyles(colors, xl);
+
+    // Where this doc was opened from. Knowing a content doc was opened says
+    // little; knowing it came from the calendar rather than the list is the
+    // difference between planning and browsing. Reported once per contentId so
+    // a re-render or a tab switch does not re-count the visit.
+    const openedRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (!contentId || openedRef.current === contentId) return;
+        openedRef.current = contentId;
+        const origin: ContentOrigin =
+            paramOrigin === "calendar" ||
+            paramOrigin === "ai_chat" ||
+            paramOrigin === "deep_link"
+                ? paramOrigin
+                : "contents_list";
+        track("content_opened", { origin });
+    }, [contentId, paramOrigin]);
 
     const router = useRouter();
     const { items, addContent, updateContent, deleteContent } = useContents();
@@ -242,6 +265,60 @@ const CreateContentScreen = () => {
         setDirty(false);
     }, [seedItem]);
 
+    // ── The AI's own script edits ───────────────────────────────────────────
+    // `update_script` writes Firestore directly (every server tool does), and
+    // the hydration above is one-shot per content id — so without this the
+    // edit would be invisible until a reload, and the next Save would overwrite
+    // it with the stale local copy.
+    //
+    // Adopted only when the local script still matches what the server had
+    // before the write. If the user has been typing, their text stands and the
+    // new version is offered instead: a background write must never silently
+    // discard what someone is in the middle of writing.
+    const scriptRef = useRef(script);
+    useEffect(() => {
+        scriptRef.current = script;
+    }, [script]);
+    const serverScriptRef = useRef<string | null>(null);
+    const [aiScriptUpdate, setAiScriptUpdate] = useState<string | null>(null);
+    useEffect(() => {
+        if (!seedItem) return;
+        const incoming = seedItem.script ?? "";
+        if (serverScriptRef.current === null) {
+            serverScriptRef.current = incoming;
+            return;
+        }
+        if (incoming === serverScriptRef.current) return;
+        const prevServer = serverScriptRef.current;
+        serverScriptRef.current = incoming;
+        // Compared by visible text, not by string: the rich-text editor
+        // reformats the markup it is handed, so an untouched script stops
+        // matching the server's bytes within a render and every AI edit would
+        // queue behind a conflict prompt nobody needed.
+        if (sameScript(scriptRef.current, prevServer)) {
+            setScript(incoming);
+            skipDirtyRef.current = true;
+            setDirty(false);
+            setAiScriptUpdate(null);
+        } else {
+            setAiScriptUpdate(incoming);
+        }
+    }, [seedItem?.script, seedItem]);
+
+    const acceptAiScript = useCallback(() => {
+        setAiScriptUpdate((pending) => {
+            if (pending !== null) {
+                setScript(pending);
+                // What was just adopted IS what is stored, so the editor must
+                // not go on claiming unsaved changes for a save that already
+                // happened on the server.
+                skipDirtyRef.current = true;
+                setDirty(false);
+            }
+            return null;
+        });
+    }, []);
+
     // Publish-pipeline statuses are backend-driven and arrive out-of-band — the
     // publish worker updates the doc over SQS, so the transitions
     // publishing → posted / partially_failed / failed land after the one-shot
@@ -289,7 +366,13 @@ const CreateContentScreen = () => {
     const renderBaselinedRef = useRef(false);
     useEffect(() => {
         if (!seedItem) return;
-        const renderUrl = seedItem.designRef?.renderUrl;
+        // Either pointer, because either can be what was rendered: a timeline
+        // wins over a design when the backend resolves the target, and its
+        // output lands on `compositionRef.renderUrl`. Watching only the design
+        // meant a rendered timeline appeared on the page after a reload and not
+        // before it.
+        const renderUrl =
+            seedItem.compositionRef?.renderUrl ?? seedItem.designRef?.renderUrl;
         if (!renderBaselinedRef.current) {
             seenRenderRef.current = renderUrl;
             renderBaselinedRef.current = true;
@@ -302,7 +385,7 @@ const CreateContentScreen = () => {
             setDirty(false);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [seedItem, seedItem?.designRef?.renderUrl]);
+    }, [seedItem, seedItem?.designRef?.renderUrl, seedItem?.compositionRef?.renderUrl]);
 
     // ── Unsaved-changes (dirty) tracking ─────────────────────────────────────
     const [dirty, setDirty] = useState(false);
@@ -343,6 +426,9 @@ const CreateContentScreen = () => {
     // Auto-send channel for the AI chat (used by "Ask AI to apply" in the Design
     // Stage): queues a message that AIChatPanel sends once the thread is ready.
     const [pendingChatMessage, setPendingChatMessage] = useState<string | undefined>(undefined);
+    // Images that must ride along with `pendingChatMessage` — the composer's
+    // reference tray. Cleared with the message, by the same callback.
+    const [pendingChatImages, setPendingChatImages] = useState<string[] | undefined>(undefined);
 
     // "Ask AI to apply" on a selected design element: attach the structured focus
     // and auto-send the instruction as the actual message.
@@ -351,6 +437,19 @@ const CreateContentScreen = () => {
         setPendingChatMessage(instruction);
         setRightPanelMode("chat");
     }, []);
+
+    // A fix from the virality panel. It goes through the chat rather than
+    // rewriting the script in place: the editor holds the script in local state
+    // here, so a silent server-side repair would leave Firestore and the screen
+    // holding different scripts until a reload. The chat already applies edits
+    // through a path that keeps both in step, and the user sees what changed.
+    const handleScriptFix = useCallback((instruction: string) => {
+        handleAskAI(instruction, {
+            id: `focus-${Date.now()}`,
+            focusText: "Script",
+            focusArea: { type: "content", contentId, title },
+        });
+    }, [handleAskAI, contentId, title]);
 
     // "Focus" on a design element: just attach it to the chat (no message sent),
     // so the user's next message is scoped to that element.
@@ -367,44 +466,20 @@ const CreateContentScreen = () => {
         chatControlsRef.current = c;
     }, []);
 
-    // ── Media ↔ Design stage ────────────────────────────────────────────────
-    // The centre column shows the MediaStage (home) by default; the DesignStage
-    // takes it over when the user opens it or the AI generates a new design.
-    const [stage, setStage] = useState<"media" | "design">("media");
-    // Baseline of the design revision we've already "seen". Captured on first
-    // load so an EXISTING design doesn't auto-open the stage, and updated as new
-    // revisions arrive so a design the user just closed doesn't yank them back —
-    // only a genuinely newer revision auto-opens the DesignStage.
-    const seenRevisionRef = useRef<string | undefined>(undefined);
-    const revisionBaselinedRef = useRef(false);
-    useEffect(() => {
-        if (!seedItem) return;
-        const rev = seedItem.designRef?.revisionId;
-        if (!revisionBaselinedRef.current) {
-            seenRevisionRef.current = rev;
-            revisionBaselinedRef.current = true;
-            return;
-        }
-        if (rev && rev !== seenRevisionRef.current) {
-            seenRevisionRef.current = rev;
-            setStage("design");
-        }
-    }, [seedItem, seedItem?.designRef?.revisionId]);
-
-    // Live HTML of the current design revision. The Media Stage previews it so a
-    // design the AI just wrote is visible BEFORE it is rendered — until then the
-    // content has a canvas but no attachments, which used to read as "no media".
-    const designPreview = useDesignPreview(contentId ?? null, seedItem?.designRef);
-
-    // ── Design Studio's three states ─────────────────────────────────────────
-    // 1. waiting for a brief  2. brief with the AI, no design yet  3. design up.
-    // State 2 is held here rather than in the stage because only this level can
-    // see both halves of it: the chat turn that is running and the content
-    // document the design actually lands on.
-    const [pendingBrief, setPendingBrief] = useState<string | null>(null);
-    const [chatBusy, setChatBusy] = useState(false);
-    // Whether the AI turn for the current brief has actually begun streaming.
-    const turnStartedRef = useRef(false);
+    // ── Designing happens in the Design Studio ──────────────────────────────
+    //
+    // The centre column used to be taken over by a DesignStage, an editor for a
+    // design that was ONE html document with N [data-slide] nodes inside it.
+    // That shape is why it could not reorder a scene, delete one, or regenerate
+    // scene four — "scene" was a node in a file. The studio makes a scene a
+    // document, so all of that is ordinary, and it has its own route.
+    //
+    // ⚠️ NOTHING NAVIGATES THE USER THERE BY ITSELF. The takeover used to
+    // open when the AI produced a revision, which was reasonable while it was
+    // a panel in this screen and is not as a route change: a user typing in
+    // the caption field would be thrown onto another screen by a background
+    // turn finishing. Opening the studio is always a press — see
+    // `openStudio` below, which is where that press goes now.
 
     // The brief typed on the empty canvas: open a fresh AI thread, seed it with
     // the brief as the first message, and let the normal chat flow take over.
@@ -461,41 +536,6 @@ const CreateContentScreen = () => {
         [autoSave]
     );
 
-    const handleSubmitBrief = useCallback((brief: string) => {
-        turnStartedRef.current = false;
-        setPendingBrief(brief);
-        chatControlsRef.current?.newChat();
-        setPendingChatMessage(brief);
-        setRightPanelMode("chat");
-    }, []);
-
-    // The design landing is what ends state 2 — not the chat going quiet, since
-    // the AI renders and inspects its own work across several turns before the
-    // revision is written.
-    const designRevisionId = seedItem?.designRef?.revisionId;
-    useEffect(() => {
-        if (designRevisionId) setPendingBrief(null);
-    }, [designRevisionId]);
-
-    // A turn can also end WITHOUT producing a design — the AI asked a question,
-    // or the call failed. Without this the studio would spin forever on a chat
-    // that is already waiting for the user's reply.
-    //
-    // It waits for the turn to have STARTED before it will end on it stopping.
-    // Checking `!chatBusy` alone fires in the gap between submitting and the
-    // panel mounting its thread and sending, which is comfortably longer than
-    // any timeout worth having — the studio would drop straight back to the
-    // prompt a moment after the user left it.
-    useEffect(() => {
-        if (chatBusy) turnStartedRef.current = true;
-    }, [chatBusy]);
-    useEffect(() => {
-        if (!pendingBrief || chatBusy || designRevisionId || !turnStartedRef.current) return;
-        // A short grace after the stream ends: the design is written mid-turn, so
-        // its snapshot usually arrives first, but not always.
-        const t = setTimeout(() => setPendingBrief(null), 1500);
-        return () => clearTimeout(t);
-    }, [pendingBrief, chatBusy, designRevisionId]);
 
     // "Send to AI" on a comment: attach a structured comment focus (inheriting
     // whatever the comment itself is anchored to — e.g. a design element) and
@@ -530,6 +570,87 @@ const CreateContentScreen = () => {
     const [isGeneratingImage, setIsGeneratingImage] = useState(false);
 
     const contentType = (seedItem?.type ?? paramType ?? "post") as ContentType;
+
+    // ── Into Design Studio v3 ────────────────────────────────────────────
+    // A design is no longer a mode of this screen. In v2 it was a document
+    // stored UNDER the content, so "the studio" was a route keyed by the
+    // content id and there was nothing to look up. A v3 design is its own
+    // document that carries a `contentId`, which means a post can have none,
+    // one, or several — so opening the studio from here is a lookup, and a
+    // creation when the lookup comes back empty.
+    //
+    // The design is created BEFORE navigating, rather than letting the studio
+    // create one on arrival. Two reasons: the canvas has to come from this
+    // content's type (a square post must not get a vertical film), and the
+    // link has to exist for the post to be able to show the film at all.
+    // A REF, not state. Two presses in the same React batch both read the same
+    // state value, so a double-tap on the Design with AI card ran the lookup
+    // twice, created two designs, and left the post pointing at whichever POST
+    // answered last — not necessarily the one the studio then opened. A ref is
+    // read and set synchronously, which is the only thing that closes that
+    // window. Keeping it out of the callback's deps also makes `openStudio`
+    // stable, which matters because the ⋯ menu memoises it.
+    const openingStudio = useRef(false);
+    // ⚠️ A SECOND flag, for the pixels, and it does not replace the ref above.
+    // The ref is read and set synchronously, which is the only thing that
+    // closes the double-tap window — but a ref causes no re-render, so the
+    // press had no visible effect at all while two requests ran. State alone
+    // cannot guard the race; a ref alone cannot show it. Both.
+    const [openingDesign, setOpeningDesign] = useState(false);
+    const openStudio = useCallback(async () => {
+        const brandId = selectedBrand?.id;
+        if (!contentId || !brandId || openingStudio.current) return;
+        openingStudio.current = true;
+        setOpeningDesign(true);
+        try {
+            const base = `/api/design/brands/${brandId}/designs`;
+            const found = await HttpWrapper.fetch(
+                `${base}?contentId=${encodeURIComponent(contentId)}`,
+                { method: "GET" }
+            );
+            const list = await found.json();
+            let id = pickDesignForContent(list?.designs);
+            if (!id) {
+                const made = await HttpWrapper.fetch(base, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(newDesignBody(contentType, contentId, title)),
+                });
+                id = (await made.json())?.design?.id ?? null;
+            }
+            if (!id) {
+                // Answered, but with no id — so there is nowhere to send the
+                // user. Saying so beats a press that does nothing, because a
+                // dead press gets pressed again and every press can leave
+                // another design behind.
+                Toaster.error("Couldn't open Design Studio", "Please try again.");
+                return;
+            }
+            // The object form is the typed API, but expo-router's route union
+            // is GENERATED by the dev server and does not know about a file
+            // until the next run — hence the cast.
+            router.push({ pathname: "/designs/[designId]", params: { designId: id } } as never);
+        } catch (err) {
+            // The server's own reason, when it gave one. Every non-2xx comes
+            // back as an HttpError, so a bare catch reported a refused
+            // privilege or an exhausted plan as a connection problem — and
+            // the Design with AI card is offered to any member who can see an
+            // unlocked post, including one with view-only calendar rights.
+            // "Check your connection" sends that person to look at their wifi.
+            const reason =
+                err instanceof HttpError
+                    ? (err.data?.error as string | undefined) ?? `The server said no (${err.status}).`
+                    : "Check your connection and try again.";
+            Toaster.error("Couldn't open Design Studio", reason);
+        } finally {
+            openingStudio.current = false;
+            // Left ON through a successful push would be the alternative, so
+            // the card still reads as busy while the studio route mounts —
+            // but this screen stays mounted behind the push, and coming BACK
+            // to it would then show a card spinning for ever.
+            setOpeningDesign(false);
+        }
+    }, [selectedBrand?.id, contentId, contentType, title, router]);
     const isReel = contentType === "reel";
     // Reel and landscape video are both "filmed" pieces: the script is an
     // optional production document, so it moves off the page into a modal opened
@@ -537,6 +658,7 @@ const CreateContentScreen = () => {
     const isFilmed = contentType === "reel" || contentType === "video";
     const isTextPost = contentType === "text";
     const mediaSpec = MEDIA_SPEC[contentType];
+
 
     // Platforms a destination may use: the content's targeted platforms (or all,
     // for legacy docs with none) that also support the chosen format. This is the
@@ -904,10 +1026,24 @@ const CreateContentScreen = () => {
     // A design that hasn't been rendered (or was edited since) is not
     // publishable, even when stale attachments make it look like it is.
     const designRenderState = useMemo(() => {
-        if (!designPreview) return undefined;
-        if (designPreview.renderUrl) return "current" as const;
-        return attachments.length > 0 ? ("stale" as const) : ("never" as const);
-    }, [designPreview, attachments.length]);
+        // Only a film can be unrendered. An upload IS its own media, and the
+        // media rules below catch an empty post.
+        const film = seedItem?.designV3Ref;
+        if (!film?.designId) return undefined;
+        // No export yet. "never" rather than falling through to the media
+        // rules, so the user is told to render rather than sent looking for
+        // an upload button they do not need.
+        if (!film.renderUrl) return "never" as const;
+        // Exported, then edited. `updatedAt` is stamped by the mirror on every
+        // revision the studio commits and `renderedAt` by the render worker,
+        // so this is literally "the film changed after we exported it" — the
+        // case worth gating, because the attachments DO exist and every media
+        // rule below would pass on a video of the previous cut.
+        if (film.renderedAt && film.updatedAt && film.updatedAt > film.renderedAt) {
+            return "stale" as const;
+        }
+        return "current" as const;
+    }, [seedItem?.designV3Ref]);
 
     const publishReadiness: PublishReadinessInput = useMemo(
         () => ({
@@ -1001,6 +1137,9 @@ const CreateContentScreen = () => {
         const brandId = selectedBrand?.id;
         if (!brandId) return;
         setRetrying(true);
+        // Every retry is a publish that already failed once, so the rate of
+        // this event against content_published is the real reliability number.
+        track("content_publish_retried", {});
         try {
             const res = await HttpWrapper.fetch(
                 `/api/v2/brands/${brandId}/contents/${contentId}/publish/retry`,
@@ -1016,8 +1155,11 @@ const CreateContentScreen = () => {
     }, [contentId, retrying, selectedBrand?.id]);
 
     const handleReconnectAccounts = useCallback(() => {
-        router.push("/connected-accounts" as any);
-    }, [router]);
+        // A distinct door from publish_blocked: this one is a BROKEN token on
+        // an account that is already connected, not a missing account, and the
+        // two need different fixes.
+        goToConnectedAccounts("publish_reconnect");
+    }, []);
 
     const handleCreateCollab = useCallback(() => {
         router.push("/hire-us");
@@ -1321,6 +1463,19 @@ const CreateContentScreen = () => {
         [title, idea, contentType, targetPlatforms, caption, hashtags, script, attachments, buildAIVariations]
     );
 
+    /**
+     * ⚠️ DORMANT — nothing in the content detail UI calls this any more.
+     *
+     * It drove the old "Generate images" lane, which is gone: photoreal
+     * generation is now an APPROACH on the composer, and it runs through the
+     * AI chat's `generate_image` tool, which writes a design document instead
+     * of loose attachments. That is what lets a generated image be captioned.
+     *
+     * Kept, not deleted, because the websocket path it calls is still live and
+     * still used by the calendar module — and because `imagePrompt` below it is
+     * persisted on the content doc and read by save, publish and duplicate.
+     * Removing the whole chain is its own change, not a rider on this one.
+     */
     const handleImageGenerate = useCallback((promptArg?: string, style?: string, focusedSlideIndex?: number, model?: string) => {
         const p = (promptArg ?? imagePrompt).trim();
         if (!p) return;
@@ -1361,6 +1516,19 @@ const CreateContentScreen = () => {
             await updateContent(contentId, {
                 attachments: [],
                 designRef: deleteField() as any,
+                // The timeline goes with it. A composition WINS over a design
+                // when the backend resolves what to render, so leaving the
+                // pointer behind would keep rendering a timeline whose design
+                // clip no longer exists. The revisions themselves stay, like
+                // the designs do.
+                compositionRef: deleteField() as any,
+                // And the v3 pointer. Leaving it behind made Clear look like
+                // it had done nothing: resolveMediaLane reads designV3Ref
+                // FIRST, so the film came straight back. Unlinking only —
+                // the design document itself survives and stays in Design
+                // Studio, the same way a deleted content unlinks rather than
+                // cascading (see UnlinkBrandDesignsFromContent).
+                designV3Ref: deleteField() as any,
                 source: deleteField() as any,
             });
         } catch (e) {
@@ -1466,15 +1634,6 @@ const CreateContentScreen = () => {
         });
     }, [seedItem?.imageGeneration, seedItem?.attachments]);
 
-    // Derived image-generation UI state: show progress while either the local
-    // request or the backend job is running; surface backend errors.
-    const imageGenStatus = seedItem?.imageGeneration?.status;
-    const imageGenerating = isGeneratingImage || imageGenStatus === "generating";
-    const imageGenError =
-        imageGenStatus === "error"
-            ? seedItem?.imageGeneration?.error || "Image generation failed. Please try again."
-            : null;
-
     // Device locale, not a hardcoded "en-IN" — the app is not India-only.
     const formattedDate = date.toLocaleDateString(undefined, {
         day: "2-digit",
@@ -1502,6 +1661,21 @@ const CreateContentScreen = () => {
                 }
                 onDuplicate={hasCapability("manage_content") ? handleDuplicate : undefined}
                 onDelete={hasCapability("delete_content") ? handleDelete : undefined}
+                onOpenStudio={
+                    // Only for the types that HAVE media. A text post or a
+                    // live has nothing to author, and offering a canvas for it
+                    // is an invitation to a dead end.
+                    contentId && mediaSpec.kind !== "none" && hasCapability("manage_content")
+                        ? () =>
+                              // The object form is the typed API, but
+                              // expo-router's route union is GENERATED by the
+                              // dev server and does not know about a new file
+                              // until the next run — hence the cast, which
+                              // falls away after the first `expo start` once
+                              // this lands.
+                              openStudio()
+                        : undefined
+                }
             />,
             // 🚀 Publish / schedule — hidden once locked (scheduled / posted)
             locked ? null : (
@@ -1544,27 +1718,26 @@ const CreateContentScreen = () => {
                 </Pressable>
             ),
         ],
-        [styles, colors, handleSave, saveState, xl, anyDirty, locked, selectedBrand?.id, contentId, hasCapability, handleOpenPublish, handleDuplicate, handleDelete]
+        // `openStudio` and `mediaSpec` belong here. Omitting openStudio was
+        // harmless while it closed over nothing but a route param; it now
+        // closes over `contentType`, which falls back to "post" until
+        // seedItem hydrates — so a memo built on the first render could open
+        // the studio for a REEL and create the design at 1080x1080.
+        [styles, colors, handleSave, saveState, xl, anyDirty, locked, selectedBrand?.id, contentId, hasCapability, handleOpenPublish, handleDuplicate, handleDelete, openStudio, mediaSpec.kind]
     );
 
     // When the Design Stage takes over the centre column it goes truly
     // full-bleed — the page header hides so the canvas owns the whole screen.
-    // The DesignStage's own ✕ brings the user (and this header) back.
-    const designTakeover = stage === "design" && mediaSpec.kind !== "none";
+
 
     // Entering the Studio with an empty canvas, the centre IS the composer — so
     // the chat panel starts collapsed. Two prompt boxes side by side, each
     // asking the same question, made the user choose which one was real. It
     // opens by itself the moment a brief is sent (handleSubmitBrief), which is
     // when the conversation becomes the thing worth watching.
-    const studioEmpty = designTakeover && !designRevisionId && !pendingBrief;
-    useEffect(() => {
-        if (studioEmpty) setRightPanelMode("none");
-    }, [studioEmpty]);
 
     return (
         <AppLayout>
-            {!designTakeover ? (
             <PageHeader
                 title={title || "Create Content"}
                 showBackButton
@@ -1626,7 +1799,6 @@ const CreateContentScreen = () => {
                     </View>
                 }
             />
-            ) : null}
 
             {/* ── Split layout: form (left) + comments panel (right) ─────── */}
             <View
@@ -1638,28 +1810,6 @@ const CreateContentScreen = () => {
                     style={styles.flex1}
                     behavior={Platform.OS === "ios" ? "padding" : undefined}
                 >
-                    {designTakeover ? (
-                        <View style={styles.designTakeover}>
-                            <DesignStage
-                                contentId={contentId}
-                                brandId={selectedBrand?.id ?? ""}
-                                contentType={contentType}
-                                isVideo={mediaSpec.kind === "video"}
-                                designRef={seedItem?.designRef}
-                                voiceoverSource={script || caption}
-                                audio={seedItem?.audio}
-                                onAudioChange={(audio) => updateContent(contentId, { audio })}
-                                onSendToChat={handleSendToChat}
-                                onAskAI={handleAskAI}
-                                onFocus={handleFocusElement}
-                                onClose={() => setStage("media")}
-                                onSubmitBrief={handleSubmitBrief}
-                                generating={!!pendingBrief}
-                                pendingBrief={pendingBrief ?? undefined}
-                                readOnly={locked}
-                            />
-                        </View>
-                    ) : (
                     <ScrollView
                         ref={scrollRef}
                         contentContainerStyle={styles.scroll}
@@ -1851,6 +2001,44 @@ const CreateContentScreen = () => {
                                     contentId={contentId}
                                     onSendToChat={handleSendToChat}
                                     readOnly={locked}
+                                    aiScriptPending={aiScriptUpdate !== null}
+                                    onAcceptAiScript={acceptAiScript}
+                                    onDismissAiScript={() => setAiScriptUpdate(null)}
+                                />
+                            </View>
+                        ) : null}
+
+                        {/* Directly under the script, because it is a read ON the
+                            script and nothing else — above the handoff, which is
+                            what you do once you believe the script is right. */}
+                        {mediaSpec.hasScript ? (
+                            <View style={styles.section}>
+                                <ViralityPanel
+                                    contentId={contentId}
+                                    script={script}
+                                    format={contentType}
+                                    platforms={targetPlatforms}
+                                    stored={seedItem?.viralityScore}
+                                    onAskAI={handleScriptFix}
+                                    readOnly={locked}
+                                />
+                            </View>
+                        ) : null}
+
+                        {/* After the panel, not before it: the score is what tells
+                            you the hook is the weak part, and the tool for fixing
+                            it should be the next thing you reach. */}
+                        {mediaSpec.hasScript ? (
+                            <View style={styles.section}>
+                                <HookLadderCard
+                                    contentId={contentId}
+                                    script={script}
+                                    title={title}
+                                    topic={idea}
+                                    format={contentType}
+                                    platforms={targetPlatforms}
+                                    onAskAI={handleScriptFix}
+                                    readOnly={locked}
                                 />
                             </View>
                         ) : null}
@@ -1907,13 +2095,10 @@ const CreateContentScreen = () => {
                                     attachments={attachments}
                                     onAttachmentsChange={setAttachments}
                                     source={seedItem?.source}
-                                    designRef={seedItem?.designRef}
-                                    designPreview={designPreview}
-                                    onOpenDesign={() => setStage("design")}
+                                    designV3Ref={seedItem?.designV3Ref}
+                                    onOpenDesign={openStudio}
+                                    openingDesign={openingDesign}
                                     onClearMedia={handleClearMedia}
-                                    imageGenerating={imageGenerating}
-                                    imageGenError={imageGenError}
-                                    onGenerateImage={handleImageGenerate}
                                     readOnly={locked}
                                 />
                             )}
@@ -2086,7 +2271,6 @@ const CreateContentScreen = () => {
 
                         <View style={styles.bottomPad} />
                     </ScrollView>
-                    )}
                 </KeyboardAvoidingView>
 
                 {/* Right: split-pane comments on desktop only. Mobile uses
@@ -2113,9 +2297,12 @@ const CreateContentScreen = () => {
                                     }
                                     getLiveContent={getLiveChatContent}
                                     initialMessage={pendingChatMessage}
-                                    onInitialMessageSent={() => setPendingChatMessage(undefined)}
+                                    initialImages={pendingChatImages}
+                                    onInitialMessageSent={() => {
+                                        setPendingChatMessage(undefined);
+                                        setPendingChatImages(undefined);
+                                    }}
                                     onControlsChange={handleChatControls}
-                                    onBusyChange={setChatBusy}
                                     isCompact
                                 />
                             }
@@ -2156,9 +2343,12 @@ const CreateContentScreen = () => {
                             }
                             getLiveContent={getLiveChatContent}
                             initialMessage={pendingChatMessage}
-                            onInitialMessageSent={() => setPendingChatMessage(undefined)}
+                            initialImages={pendingChatImages}
+                            onInitialMessageSent={() => {
+                                setPendingChatMessage(undefined);
+                                setPendingChatImages(undefined);
+                            }}
                             onControlsChange={handleChatControls}
-                            onBusyChange={setChatBusy}
                             isCompact
                             onCollapse={() => setRightPanelMode("none")}
                             // Tab bar owns the bottom inset (don't double it), but this
@@ -2242,7 +2432,7 @@ const CreateContentScreen = () => {
                 onClose={() => setShowNoSocialsModal(false)}
                 onConnect={() => {
                     setShowNoSocialsModal(false);
-                    router.push("/connected-accounts" as any);
+                    goToConnectedAccounts("publish_blocked");
                 }}
             />
             <PublishModal
@@ -2288,11 +2478,6 @@ function useStyles(colors: ReturnType<typeof Colors>, xl: boolean) {
         () =>
             StyleSheet.create({
                 flex1: {
-                    flex: 1,
-                },
-                designTakeover: {
-                    // Full-bleed: the Design Stage owns the entire centre column,
-                    // edge to edge (no padding, no readable-column max width).
                     flex: 1,
                 },
                 scroll: {

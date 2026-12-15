@@ -1,9 +1,11 @@
 //  import pricingPage from "@/app/(landing)/pricing-page";
+import { PLAN_MONTHLY_TOKENS, PLAN_MONTHLY_USD } from "@/constants/PlanPricing";
 import { track } from "@/shared-libs/utils/analytics";
 import { useAuthContext } from "@/contexts";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useOrganizationContext } from "@/contexts/organization-context.provider";
 import { useBreakpoints } from "@/hooks";
+import { formatTokens } from "@/hooks/use-entitlements";
 import { ModelStatus } from "@/shared-libs/firestore/trendly-pro/models/status";
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import { useMyNavigation } from "@/shared-libs/utils/router";
@@ -31,26 +33,36 @@ export type BillingCycle = "yearly" | "monthly";
 // New USD, org-level, monthly-only plans (see the Credit System ticket). Value
 // metric = brand workspaces per org; everything metered draws from one monthly
 // token wallet.
+//
+// Every number below comes from the backend's PlanLimitsMap, via
+// PLAN_MONTHLY_TOKENS + formatTokens — the same formatter the wallet meter at
+// the top of this screen uses. That is deliberate: the cards used to carry
+// hand-written allowances ("600 tokens / month") directly above a meter
+// reading "of 5M", which is the one contradiction a pricing page cannot
+// afford. Seats and workspaces are prose because they are single digits, but
+// they track MaxSeats / MaxBrands all the same.
+const tokenLine = (plan: PlanKey) => `${formatTokens(PLAN_MONTHLY_TOKENS[plan])} AI tokens / month`
+
 const freeFeatures = [
     "1 brand workspace",
     "1 seat",
-    "20 tokens / month",
-    "10 creator lookups / month",
-    "Basic scheduling & analytics",
+    tokenLine("free"),
+    "AI content calendar & strategy",
+    "Starter scheduling · analytics preview",
 ]
 
 const proFeatures = [
     "1 brand workspace",
     "2 seats",
-    "200 tokens / month",
-    "Creator lookups from your token balance",
-    "Full scheduling · standard analytics",
+    tokenLine("pro"),
+    "Unlimited scheduling · inbox replies",
+    "Standard analytics · Canva editing",
 ]
 
 const teamFeatures = [
     "Up to 3 brand workspaces",
     "5 seats",
-    "600 tokens / month",
+    tokenLine("team"),
     "Approvals & campaigns",
     "Full analytics + team reporting",
 ]
@@ -59,28 +71,28 @@ const agencyFeatures = [
     "Custom brand workspaces",
     "Custom seats",
     "Custom monthly token allowance",
-    "Unlimited creator lookups",
+    "Everything in Team",
     "Priority support & onboarding",
 ]
 const PLANS: { key: PlanKey, name: string, monthly: number, features: string[], preferred: boolean, custom?: boolean }[] = [
     {
         key: "free",
         name: "Free",
-        monthly: 0,
+        monthly: PLAN_MONTHLY_USD.free,
         features: freeFeatures,
         preferred: false
     },
     {
         key: "pro",
         name: "Pro",
-        monthly: 29,
+        monthly: PLAN_MONTHLY_USD.pro,
         features: proFeatures,
         preferred: false
     },
     {
         key: "team",
         name: "Team",
-        monthly: 79,
+        monthly: PLAN_MONTHLY_USD.team,
         features: teamFeatures,
         preferred: true
     },
@@ -111,6 +123,10 @@ const PlanWrapper = (props: PlanWrapperProps) => {
     const [modalVisible, setModalVisible] = useState(false);
     const [modalState, setModalState] = useState<"loading" | "ready" | "opened" | "error" | "admin">("loading");
     const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
+    // Which plan this checkout is for. The modal that opens the payment link
+    // is rendered outside handleSubmit's closure, so without this the rung-5
+    // event could not name the plan.
+    const [checkoutPlanKey, setCheckoutPlanKey] = useState<PlanKey | null>(null);
     const [customModalVisible, setCustomModalVisible] = useState(false);
     const [customPlanKey, setCustomPlanKey] = useState<PlanKey | null>(null);
     const [adminData, setAdminData] = useState<IAdminData & { userExists: boolean } | null>(null)
@@ -121,12 +137,30 @@ const PlanWrapper = (props: PlanWrapperProps) => {
 
     const handleSubmit = async (planKey: typeof PLANS[number]["key"], adminData?: IAdminData) => {
         try {
+            // Rung 4, and it has to sit ABOVE the branches below: the two most
+            // informative choices on this screen (the top tier, and the
+            // downgrade) both return early, so a `plan_selected` placed after
+            // them would only ever see the middle of the range.
+            //
+            // `surface: "in_app"` is load-bearing — the landing page reports
+            // the same event with legacy INR keys that do not join with these
+            // USD tiers.
+            track("plan_selected", { plan_key: planKey, surface: "in_app" });
+
             if (planKey == "agency" && !manager?.isAdmin) {
                 openModal({
                     title: "Upgrade to Agency",
                     description: "Agency plans are tailored to your needs with custom pricing. Contact support and we'll set you up.",
                     confirmText: "Contact Support",
                     confirmAction: () => {
+                        // Someone asking for Agency has self-identified as the
+                        // largest customer we could have, and the only trace
+                        // used to be whether they actually sent the mail.
+                        track("support_contact_clicked", {
+                            channel: "email",
+                            source: "paywall_agency",
+                            intent: "upgrade",
+                        });
                         Linking.openURL("mailto:support@idiv.in")
                     }
                 })
@@ -146,6 +180,7 @@ const PlanWrapper = (props: PlanWrapperProps) => {
             // emitted from the org's plan transition instead.
             track("checkout_started", { plan_key: planKey, provider: "razorpay" });
 
+            setCheckoutPlanKey(planKey);
             setModalVisible(true);
             setModalState("loading");
             setPaymentUrl(null);
@@ -176,6 +211,15 @@ const PlanWrapper = (props: PlanWrapperProps) => {
                 setModalState("ready");
             }
         } catch (e) {
+            // Without this a `checkout_started` with no `subscription_started`
+            // conflates "our payment-link API broke" with "the user walked away
+            // from the Razorpay page" — which call for opposite responses.
+            track("checkout_failed", {
+                plan_key: planKey,
+                provider: "razorpay",
+                stage: "link_creation",
+                reason: e instanceof Error ? e.message : undefined,
+            });
             setModalState("error");
         }
     };
@@ -208,6 +252,15 @@ const PlanWrapper = (props: PlanWrapperProps) => {
     const openPaymentLink = async () => {
         if (!paymentUrl) return;
         try {
+            // A better rung 5 than `checkout_started`, which only means a link
+            // was CREATED. This is the user actually leaving to pay, so the
+            // drop between the two is ours and the drop after it is theirs.
+            if (checkoutPlanKey) {
+                track("checkout_link_opened", {
+                    plan_key: checkoutPlanKey,
+                    provider: "razorpay",
+                });
+            }
             setModalState("opened");
             const canOpen = await Linking.canOpenURL(paymentUrl);
             if (canOpen) await Linking.openURL(paymentUrl);

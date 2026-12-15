@@ -24,9 +24,11 @@ import { ContentType } from "@/components/content-calendar/types";
 import { fs, lh } from "@/constants/Typography";
 import SectionLabel from "@/components/contents/detail/SectionLabel";
 import { useBreakpoints } from "@/hooks";
+import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useAWSContext } from "@/shared-libs/contexts/aws-context.provider";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
-import { IContentDesignRef } from "@/shared-libs/firestore/trendly-pro/models/design";
+import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+import DesignFilmFrame from "@/components/designs/DesignFilmFrame";
 import { pickMedia, pickMediaMulti, PickedAsset } from "@/shared-libs/utils/media-picker";
 import AssetPreviewModal from "@/shared-uis/components/carousel/asset-preview-modal";
 import Colors from "@/shared-uis/constants/Colors";
@@ -35,7 +37,7 @@ import {
     faChevronLeft,
     faChevronRight,
     faImage,
-    faPen,
+    faPhotoFilm,
     faPlay,
     faPlus,
     faTrashCan,
@@ -44,7 +46,8 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useTheme } from "@react-navigation/native";
-import { ResizeMode, Video } from "expo-av";
+import VideoSurface from "@/components/shared/VideoSurface";
+import { ResizeMode } from "expo-av";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
@@ -57,16 +60,14 @@ import {
     Text,
     View,
 } from "react-native";
-import DesignFrame from "./design-stage/DesignFrame";
-import { DesignPreview } from "./design-stage/use-design-preview";
-import ImageGenPanel from "./ImageGenPanel";
+import { AssetKind, IAsset } from "@/shared-libs/firestore/trendly-pro/models/asset";
+import { recordAsset } from "@/hooks/use-asset-library";
+import AssetsPanel from "./AssetsPanel";
 import MediaAssetPreview from "./MediaAssetPreview";
 import MediaLaneCards from "./MediaLaneCards";
-import { clearLabelFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
+import { clearLabelFor, laneIsReversible, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
 import { aspectError, MEDIA_SPEC, parseAspectRatio, previewAspect } from "./media-spec";
-import DesignRenderBar, { DesignRenderChip, DesignRenderState } from "./DesignRenderBar";
-import { useDesignRender } from "./design-stage/use-design-render";
-import { DesignFrameHandle } from "./design-stage/bridge";
+import { track } from "@/shared-libs/utils/analytics";
 
 /** Tallest a preview may get, so a 9:16 design doesn't push the page apart. */
 const MAX_PREVIEW_H = 420;
@@ -79,18 +80,26 @@ interface MediaStageProps {
     onAttachmentsChange: (next: Attachment[]) => void;
     /** Authoritative lane record from the content doc. */
     source?: MediaSource;
-    /** Pointer to the current design revision, when the design lane owns the media. */
-    designRef?: IContentDesignRef;
-    /** Live HTML of that revision, for previewing a canvas that isn't rendered yet. */
-    designPreview?: DesignPreview | null;
-    /** Open the Design Studio — to start a design, or edit the existing one. */
+    /**
+     * Pointer to this post's Design Studio v3 film, when it has one.
+     *
+     * The film is not edited here at all — "Design with AI" hands the whole
+     * job to the studio, which is a screen of its own with the brief, the
+     * timeline and the chat in it. What this pointer buys is the other half:
+     * the post SHOWS the film it has, so a user who writes one and comes back
+     * sees their media rather than an empty section.
+     */
+    designV3Ref?: IContentDesignV3Ref;
+    /** Open Design Studio on this post's film, creating one if it has none. */
     onOpenDesign: () => void;
-    /** Clear the media (and the design pointer) back to the empty state. */
+    /**
+     * True while that is happening. Opening the studio is a lookup and
+     * sometimes a creation — two requests — and without this the card looked
+     * untouched for the whole of it.
+     */
+    openingDesign?: boolean;
+    /** Clear the media (and unlink the film) back to the empty state. */
     onClearMedia: () => void;
-    /** AI image generation for the generate lane. */
-    imageGenerating?: boolean;
-    imageGenError?: string | null;
-    onGenerateImage?: (prompt: string, style: string, focusedSlideIndex?: number) => void;
     /** When true the media is read-only (content is scheduled or posted). */
     readOnly?: boolean;
 }
@@ -108,13 +117,10 @@ const MediaStage: React.FC<MediaStageProps> = ({
     attachments,
     onAttachmentsChange,
     source,
-    designRef,
-    designPreview,
+    designV3Ref,
     onOpenDesign,
+    openingDesign,
     onClearMedia,
-    imageGenerating = false,
-    imageGenError,
-    onGenerateImage,
     readOnly = false,
 }) => {
     const theme = useTheme();
@@ -123,13 +129,15 @@ const MediaStage: React.FC<MediaStageProps> = ({
     const styles = useStyles(colors);
     const spec = MEDIA_SPEC[contentType];
     const { uploadFileUri } = useAWSContext();
+    const { selectedBrand } = useBrandContext();
+    const brandId = selectedBrand?.id;
 
     const [uploading, setUploading] = useState(false);
+    const [libraryOpen, setLibraryOpen] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [previewOpen, setPreviewOpen] = useState(false);
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
     const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
-    const [focusedSlide, setFocusedSlide] = useState<number | undefined>(undefined);
     // Measured width of the stage, needed to scale the design frame.
     const [stageWidth, setStageWidth] = useState(0);
     // Slide-strip scrolling. The strip is horizontally scrollable, which a
@@ -142,37 +150,12 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     const hasMedia = attachments.length > 0;
 
-    /**
-     * Has the design on screen been turned into a publishable asset?
-     *
-     * `renderUrl` is written onto the REVISION when it is rendered, and
-     * `designRef.revisionId` points at the current one — so an empty renderUrl
-     * means this exact design has never been exported, even when the content
-     * still carries attachments captured from an earlier revision. That second
-     * case ("stale") is the one worth catching: it looks completely finished and
-     * would publish a version that doesn't match the canvas.
-     */
-    const designRenderState: DesignRenderState | null = useMemo(() => {
-        if (!designPreview) return null;
-        if (designPreview.renderUrl) return "current";
-        return hasMedia ? "stale" : "never";
-    }, [designPreview, hasMedia]);
-
-    const designRender = useDesignRender({
-        contentId,
-        revisionId: designRef?.revisionId,
-        isVideoDesign: designPreview?.docType === "video",
-        slideCount: designPreview?.slideCount ?? 1,
-        renderStatus: designPreview?.renderStatus,
-        renderProgress: designPreview?.renderProgress,
-        renderError: designPreview?.renderError,
-    });
 
     // The lane the data says owns this media, and the one the user just picked
     // (before any media exists to prove it). Resolved always wins.
     const resolvedLane = useMemo(
-        () => resolveMediaLane({ designRef, attachments, source }),
-        [designRef, attachments, source]
+        () => resolveMediaLane({ designV3Ref, attachments, source }),
+        [designV3Ref, attachments, source]
     );
     const [pickedLane, setPickedLane] = useState<MediaLane | null>(null);
     const lane = resolvedLane ?? pickedLane;
@@ -182,13 +165,6 @@ const MediaStage: React.FC<MediaStageProps> = ({
     useEffect(() => {
         if (resolvedLane) setPickedLane(null);
     }, [resolvedLane]);
-
-    // A cleared stage must forget the focused slide too, or the next generation
-    // would silently target a slide that no longer exists.
-    useEffect(() => {
-        if (!hasMedia) setFocusedSlide(undefined);
-        else if (focusedSlide !== undefined && focusedSlide >= attachments.length) setFocusedSlide(undefined);
-    }, [hasMedia, attachments.length, focusedSlide]);
 
     const onStageLayout = useCallback((e: LayoutChangeEvent) => {
         setStageWidth(e.nativeEvent.layout.width);
@@ -216,6 +192,80 @@ const MediaStage: React.FC<MediaStageProps> = ({
         [uploadFileUri]
     );
 
+    /**
+     * Upload a picked file AND file it in the brand's library.
+     *
+     * The second half is not bookkeeping. A library row is what makes the file
+     * reachable from another post, and for a VIDEO it is also what starts
+     * ingest — the backend queues the probe and the frame sampling when a new
+     * video row is created, and the transcript and shot list follow from that.
+     * An upload that is never recorded is usable here and nowhere else.
+     *
+     * The record is awaited rather than fired off, so a user who uploads and
+     * immediately opens the library sees what they just added; it fails
+     * silently by design (see `recordAsset`), because the file is already up.
+     */
+    const uploadAndFile = useCallback(
+        async (p: PickedAsset): Promise<Attachment> => {
+            const uploaded = await uploadPicked(p);
+            // `playUrl` for a video, NOT `videoUrlOf` — that prefers the Apple
+            // HLS url on iOS, which is a playlist. The library's url is what
+            // ffprobe and ffmpeg are pointed at when the video is ingested, and
+            // what a composition clip decodes, so it has to be the plain file.
+            const url = isVideoAttachment(uploaded)
+                ? uploaded.playUrl ?? uploaded.appleUrl ?? ""
+                : uploaded.imageUrl ?? "";
+            await recordAsset(brandId, {
+                kind: (p.type === "video" ? "video" : "image") as AssetKind,
+                url,
+                width: p.width,
+                height: p.height,
+                originContentId: contentId ?? undefined,
+            });
+            return uploaded;
+        },
+        [uploadPicked, brandId, contentId]
+    );
+
+    /**
+     * An asset chosen from the library becomes this content's media.
+     *
+     * Converted to an `Attachment` rather than stored as a reference: the whole
+     * publish pipeline, every preview and the slide strip read attachments, and
+     * a second shape meaning the same thing is how a preview and an export come
+     * to disagree. The library row stays where it is — the same asset can be on
+     * two posts, which is the point.
+     */
+    const attachmentFor = useCallback((asset: IAsset): Attachment => {
+        if (asset.kind === "video") {
+            // Both urls get the same value: the library stores one playable
+            // url, and `videoUrlOf` picks per platform from a pair that an
+            // upload happens to have. Giving it one url it can always use beats
+            // leaving the iOS branch empty.
+            return { type: "video", playUrl: asset.url, appleUrl: asset.url };
+        }
+        return {
+            type: "image",
+            imageUrl: asset.url,
+            ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}),
+        };
+    }, []);
+
+    const handleLibraryPick = useCallback(
+        (picked: IAsset[]) => {
+            if (!picked.length) return;
+            setError(null);
+            const next = picked.map(attachmentFor);
+            onAttachmentsChange(spec.multi ? [...attachments, ...next] : [next[0]]);
+            setPickedLane("upload");
+            track("content_media_from_library", {
+                count: next.length,
+                sources: Array.from(new Set(picked.map((a) => a.source))).join(","),
+            });
+        },
+        [attachmentFor, attachments, spec.multi, onAttachmentsChange]
+    );
+
     /** Returns true when at least one asset was uploaded. */
     const handleUpload = useCallback(async (): Promise<boolean> => {
         setError(null);
@@ -231,7 +281,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
                 }
 
                 setUploading(true);
-                const uploaded = await Promise.all(valid.map(uploadPicked));
+                const uploaded = await Promise.all(valid.map(uploadAndFile));
                 onAttachmentsChange([...attachments, ...uploaded]);
 
                 const skipped = picked.length - valid.length;
@@ -254,7 +304,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
             }
 
             setUploading(true);
-            const uploaded = await uploadPicked(picked);
+            const uploaded = await uploadAndFile(picked);
             onAttachmentsChange([uploaded]);
             return true;
         } catch (e) {
@@ -263,13 +313,32 @@ const MediaStage: React.FC<MediaStageProps> = ({
         } finally {
             setUploading(false);
         }
-    }, [attachments, contentType, spec.kind, spec.multi, spec.aspectLabel, spec.aspectRatios, uploadPicked, onAttachmentsChange]);
+    }, [attachments, contentType, spec.kind, spec.multi, spec.aspectLabel, spec.aspectRatios, uploadAndFile, onAttachmentsChange]);
+
 
     // Picking the upload lane goes straight to the picker — a card that opens a
     // panel with one more button in it is a wasted step. Backing out of the
     // picker without choosing anything returns to the chooser.
     const pickLane = useCallback(
         async (next: MediaLane) => {
+            // The lanes are mutually exclusive, so this is the cheapest read
+            // there is on how people actually make media. Which APPROACH they
+            // then take is a separate, finer-grained event on the composer —
+            // this one only says AI-made versus their own file.
+            track("content_media_lane_picked", { lane: next });
+            // ── "Design with AI" leaves this page ────────────────────────
+            // It used to open a composer in place, on the reasoning that a
+            // brief belongs beside the caption it describes. That held while
+            // a design was one HTML document. Design Studio v3 is a film: a
+            // brief, a scene timeline, a layer tree, an inspector and a chat
+            // that edits one element at a time. None of that fits in a
+            // section of a form, and half of it reimplemented here would be
+            // a second, worse studio.
+            //
+            // So the post hands the whole job over and shows the result.
+            // `pickedLane` is deliberately NOT set: we are navigating away,
+            // and if that fails the chooser is the honest thing to be looking
+            // at rather than an empty design lane.
             if (next === "design") {
                 onOpenDesign();
                 return;
@@ -301,7 +370,6 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
     const handleClear = useCallback(() => {
         setPickedLane(null);
-        setFocusedSlide(undefined);
         setError(null);
         onClearMedia();
     }, [onClearMedia]);
@@ -313,74 +381,13 @@ const MediaStage: React.FC<MediaStageProps> = ({
             : "Upload an image";
 
     // ── Previews ─────────────────────────────────────────────────────────────
-
     /**
-     * The design canvas itself, mounted read-only. This is what makes an
-     * un-rendered design visible outside the Studio; the frame scales the design
-     * to the stage width, so the aspect ratio is exact by construction.
-     */
-    const renderDesignCanvas = (preview: DesignPreview, availableWidth?: number) => {
-        const pad = 2;
-        const byWidth = Math.max((availableWidth ?? stageWidth) - pad, 0);
-        const byHeight = preview.height > 0 ? (MAX_PREVIEW_H * preview.width) / preview.height : byWidth;
-        const displayWidth = Math.min(byWidth || 320, byHeight);
-        if (!(displayWidth > 0)) return null;
-        return (
-            <View style={styles.canvasWrap}>
-                {/* The frame and its overlay share this box. The overlay must be
-                    positioned against the CANVAS, not against the centering
-                    wrapper: absoluteFillObject sets both left:0 and right:0, so
-                    adding a width pinned it to the wrapper's left edge and the
-                    badge landed in the gutter beside the design. Sizing the
-                    parent instead means the overlay just fills it. */}
-                <View style={[styles.canvasFrame, { width: displayWidth }]}>
-                    <DesignFrame
-                        html={preview.html}
-                        width={preview.width}
-                        height={preview.height}
-                        displayWidth={displayWidth}
-                        // Interaction belongs to the Studio; here the frame is a
-                        // picture. Rendering is a server call, so the stage has
-                        // no reason to listen to the frame at all.
-                        onMessage={() => undefined}
-                    />
-                    {/* The canvas is an iframe/WebView — it advertises nothing on
-                        its own, while the rendered video beside it has a play
-                        badge. This is its sibling: always visible (hover doesn't
-                        exist on touch), and it doubles as the Design Studio entry
-                        point, which was previously a small text button below the
-                        fold. Kept available when readOnly: looking at a design is
-                        not what the lock protects, and hiding it made the design
-                        of a published post permanently unviewable. */}
-                    <Pressable
-                        style={({ pressed, hovered }: any) => [
-                            styles.canvasOverlay,
-                            hovered && styles.canvasOverlayHovered,
-                            pressed && styles.canvasOverlayPressed,
-                        ]}
-                        onPress={onOpenDesign}
-                        accessibilityRole="button"
-                        accessibilityLabel={readOnly ? "View this design in Design Studio" : "Edit this design in Design Studio"}
-                    >
-                        <View style={styles.canvasBadge}>
-                            <FontAwesomeIcon icon={faPen} size={12} color={colors.onPrimary} />
-                            <Text style={styles.canvasBadgeText}>Design Studio</Text>
-                        </View>
-                    </Pressable>
-                </View>
-                {preview.slideCount > 1 ? (
-                    <View style={styles.slideCountChip}>
-                        <Text style={styles.slideCountText}>{preview.slideCount} slides</Text>
-                    </View>
-                ) : null}
-            </View>
-        );
-    };
-
-    /**
-     * Slide strip. `editable` is false for the design lane: there, slide order
-     * belongs to the canvas, and reordering the rendered attachments would
-     * silently desync them from the design they came from.
+     * The carousel strip.
+     *
+     * `editable` stays a parameter although only the upload lane calls it
+     * now: it is what puts the remove cross on each tile, and the two
+     * callers it once had wanted different answers. A film's slides are
+     * not removable one at a time — the film is one thing.
      */
     const renderSlides = (editable: boolean) => {
         const tileAspect = previewAspect(contentType);
@@ -413,14 +420,12 @@ const MediaStage: React.FC<MediaStageProps> = ({
                     const isVideo = isVideoAttachment(a);
                     const vUrl = isVideo ? videoUrlOf(a) : null;
                     const canPreview = isVideo ? !!vUrl : !!a.imageUrl;
-                    const focused = focusedSlide === i;
                     return (
                         <View key={`${a.imageUrl ?? a.playUrl ?? "a"}-${i}`} style={styles.slideCol}>
                             <Pressable
                                 style={[
                                     styles.slideTile,
                                     { width: tileW, aspectRatio: tileAspect },
-                                    focused && styles.slideTileFocused,
                                 ]}
                                 onPress={canPreview ? () => openPreview(a) : undefined}
                                 disabled={!canPreview}
@@ -428,7 +433,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
                             >
                                 {isVideo ? (
                                     vUrl ? (
-                                        <Video
+                                        <VideoSurface
                                             source={{ uri: vUrl }}
                                             style={styles.fill}
                                             resizeMode={ResizeMode.COVER}
@@ -502,22 +507,6 @@ const MediaStage: React.FC<MediaStageProps> = ({
                                 </View>
                             ) : null}
 
-                            {editable && !readOnly && lane === "generate" ? (
-                                <Pressable
-                                    style={({ pressed }) => [styles.slideAiBtn, pressed && styles.pressed]}
-                                    onPress={() => setFocusedSlide(focused ? undefined : i)}
-                                    accessibilityLabel={`Edit slide ${i + 1} with AI`}
-                                >
-                                    <FontAwesomeIcon
-                                        icon={faWandMagicSparkles}
-                                        size={10}
-                                        color={focused ? colors.primary : colors.textSecondary}
-                                    />
-                                    <Text style={[styles.slideAiText, focused && styles.slideAiTextActive]}>
-                                        {focused ? "Editing" : "Edit"}
-                                    </Text>
-                                </Pressable>
-                            ) : null}
                         </View>
                     );
                 })}
@@ -552,154 +541,135 @@ const MediaStage: React.FC<MediaStageProps> = ({
         );
     };
 
-    // ── Lane bodies ──────────────────────────────────────────────────────────
+    // ── Lane bodies ─────────────────────────────────────────────────────
 
-    // Clear only. The design lane's primary action moved onto the canvas itself
-    // (see renderDesignCanvas) and the other lanes never had one here.
-    const laneActions = () => (
-        <View style={styles.laneActionRow}>
+    /**
+     * This post's Design Studio v3 film.
+     *
+     * Everything below in `renderDesignLane` is v2: a single HTML revision
+     * previewed in a frame on this page, with a render bar and a composer
+     * beside it. A v3 film is not edited here at all, so this branch has one
+     * job — show what the post has, and offer the way back into the studio.
+     *
+     * Two states, and the empty one is deliberately NOT a spinner. A design
+     * is linked to the post the instant it is created and may be written
+     * minutes later, or never — somebody who opens the studio, looks, and
+     * comes back has a linked design and no film. The post cannot see whether
+     * a job is running: nothing mirrors `authorStatus` here, and mirroring it
+     * would mean a write on every authoring transition instead of the one
+     * chokepoint this pointer has. So the post says what it KNOWS — there is
+     * a design and nothing in it yet — rather than animating a claim that
+     * work is in progress, which is a claim it cannot withdraw. The studio is
+     * where writing is watched, and this says so.
+     */
+    const renderV3Film = (ref: IContentDesignV3Ref) => {
+        // The design's own canvas when it has one, because a film authored at
+        // 16:9 inside a 9:16 box is letterboxed twice. Falls back to the
+        // content type's ratio, which is what the design was created at.
+        const aspect =
+            ref.width && ref.height ? ref.width / ref.height : previewAspect(contentType);
+        const w = Math.max(Math.min(stageWidth || MAX_PREVIEW_H * aspect, MAX_PREVIEW_H * aspect), 0);
+        const h = aspect > 0 ? w / aspect : 0;
+
+        // The second way into the studio, shown once the post HAS a film.
+        // It opens through exactly the same lookup as the lane card, so it
+        // waits exactly as long and needs to say so in the same way.
+        const openBtn = (label: string) => (
             <Pressable
-                style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
-                onPress={handleClear}
+                style={({ pressed }) => [
+                    styles.laneBtn,
+                    pressed && styles.pressed,
+                    openingDesign && styles.laneBtnBusy,
+                ]}
+                onPress={onOpenDesign}
+                disabled={openingDesign}
                 accessibilityRole="button"
-                accessibilityLabel={clearLabelFor(lane!, contentType)}
+                accessibilityState={{ disabled: !!openingDesign, busy: !!openingDesign }}
+                accessibilityLabel={openingDesign ? "Opening Design Studio" : label}
             >
-                <FontAwesomeIcon icon={faTrashCan} size={11} color={colors.textSecondary} />
-                <Text style={styles.clearBtnText}>{clearLabelFor(lane!, contentType)}</Text>
+                {openingDesign ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                    <FontAwesomeIcon icon={faWandMagicSparkles} size={12} color={colors.primary} />
+                )}
+                <Text style={styles.laneBtnText}>{openingDesign ? "Opening…" : label}</Text>
             </Pressable>
-        </View>
-    );
-
-    const renderDesignLane = () => {
-        // Prefer the live canvas: it is correct before AND after a render, and it
-        // is the only way to see a design that hasn't been exported yet.
-
-        /** The exported asset — what actually gets published. */
-        // Keyed off what was ACTUALLY rendered, not spec.multi. A video design
-        // captured as slides produces several PNGs even on a reel (where
-        // spec.multi is false) — showing only attachments[0] there presents one
-        // slide as if it were the whole output, and if that slide happens to be
-        // a near-empty opening frame it reads as a blank box.
-        // MAX_PREVIEW_H in both columns, always. The design canvas derives its
-        // width as min(column, MAX_PREVIEW_H * aspect), so it always lands at
-        // MAX_PREVIEW_H tall for a portrait design; giving the rendered column a
-        // smaller cap made the two boxes different heights side by side, which
-        // reads as the render being cropped or wrong rather than as a layout
-        // choice. Same cap, same aspect, same height.
-        const renderedView = () =>
-            attachments.length > 1 ? (
-                renderSlides(false)
-            ) : (
-                <MediaAssetPreview
-                    attachment={attachments[0]}
-                    contentType={contentType}
-                    maxHeight={MAX_PREVIEW_H}
-                    onPress={openPreview}
-                />
-            );
-
-        // Once the design has been rendered, show BOTH: the canvas is what you
-        // edit, the asset is what ships. Previously the canvas won this ternary
-        // unconditionally, so the rendered output — the only thing that actually
-        // publishes — could never be seen, while a "Rendered" chip asserted it
-        // existed. Side by side also makes a mismatch self-evident.
-        const paired = designPreview && hasMedia && designRenderState === "current";
-
-        let body: React.ReactNode;
-        if (paired && designPreview) {
-            // A multi-slide render is a horizontal strip: it wants WIDTH, not a
-            // half column. Squeezed into one it showed ~3 of 7 tiles against a
-            // tall empty gap (the column is matched to the design's height), so
-            // the panel read as mostly blank. Stack instead and give the strip
-            // the whole stage.
-            const stripRender = attachments.length > 1;
-            const sideBySide = xl && !stripRender;
-            // Half the stage minus the gap, so each canvas scales to its column.
-            const halfWidth = Math.max((stageWidth - 14) / 2, 0);
-            const colStyle = sideBySide ? styles.pairCol : styles.pairColStacked;
-            const pair = (
-                <>
-                    <View style={colStyle}>
-                        <Text style={styles.pairLabel}>DESIGN</Text>
-                        {renderDesignCanvas(designPreview, sideBySide ? halfWidth : stageWidth)}
-                        <Text style={styles.pairCaption}>
-                            {designPreview.slideCount > 1
-                                ? `${designPreview.slideCount} slides · what you edit`
-                                : "What you edit"}
-                        </Text>
-                    </View>
-                    <View style={colStyle}>
-                        <Text style={styles.pairLabel}>RENDERED</Text>
-                        {renderedView()}
-                        <Text style={styles.pairCaption}>What gets posted</Text>
-                    </View>
-                </>
-            );
-            // Side by side on desktop; stacked on a phone, where two columns
-            // would leave each one too narrow to judge.
-            body = <View style={sideBySide ? styles.pairRow : styles.pairStack}>{pair}</View>;
-        } else if (designPreview) {
-            body = renderDesignCanvas(designPreview);
-        } else if (hasMedia) {
-            body = renderedView();
-        } else {
-            body = (
-                <View style={styles.laneLoading}>
-                    <ActivityIndicator size="small" color={colors.textSecondary} />
-                    <Text style={styles.laneLoadingText}>Loading your design…</Text>
-                </View>
-            );
-        }
+        );
 
         return (
             <>
-                {body}
-                {designRenderState ? (
-                    <DesignRenderBar
-                        state={designRenderState}
-                        label={designRender.label}
-                        capturing={designRender.capturing}
-                        progress={designRender.progress}
-                        error={designRender.error}
-                        onRender={designRender.startRender}
-                        onDismissError={designRender.clearError}
-                        readOnly={readOnly}
+                {ref.previewUrl && w > 0 && h > 0 ? (
+                    <DesignFilmFrame
+                        previewUrl={ref.previewUrl}
+                        width={w}
+                        height={h}
+                        label="This post's film"
                     />
+                ) : (
+                    <View style={styles.generating}>
+                        <Text style={styles.generatingStep}>Nothing in it yet</Text>
+                        <Text style={styles.generatingHint}>
+                            This post has a design and no film in it. Open the studio to say
+                            what it should be — it appears here as soon as it is written.
+                        </Text>
+                    </View>
+                )}
+                {!readOnly ? (
+                    <View style={styles.laneActionRow}>
+                        {openBtn(ref.previewUrl ? "Edit in Design Studio" : "Open Design Studio")}
+                        {/* Unlinking, not deleting. The film keeps existing in
+                            Design Studio — a design outlives the post it was
+                            made for, which is the whole point of v3's schema
+                            — so this takes it OFF the post rather than
+                            destroying work. The label says which. */}
+                        <Pressable
+                            style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+                            onPress={handleClear}
+                            accessibilityRole="button"
+                            accessibilityLabel="Take this design off the post"
+                        >
+                            <FontAwesomeIcon icon={faTrashCan} size={11} color={colors.textSecondary} />
+                            <Text style={styles.clearBtnText}>Take it off this post</Text>
+                        </Pressable>
+                    </View>
                 ) : null}
-                {/* No "Edit in Design Studio" here: the canvas badge above owns
-                    that now. Keeping both would reintroduce the clutter this was
-                    meant to remove. laneActions still carries Clear canvas. */}
-                {!readOnly ? laneActions() : null}
             </>
         );
     };
 
-    const renderGenerateLane = () => (
-        <>
-            {hasMedia ? (
-                spec.multi ? renderSlides(true) : <MediaAssetPreview
-                        attachment={attachments[0]}
-                        contentType={contentType}
-                        maxHeight={MAX_PREVIEW_H}
-                        onPress={openPreview}
-                    />
-            ) : null}
+    /**
+     * The design lane is the film, and nothing else.
+     *
+     * Three hundred lines stood here: a live HTML canvas, a render bar, a
+     * paired DESIGN/RENDERED view, a timeline summary and a composer for
+     * briefs. All of it served a v2 design — one HTML document stored under
+     * this content — and all of it is gone with the editor that could open
+     * one. A film is authored in Design Studio; this page shows it.
+     */
+    const renderDesignLane = () =>
+        designV3Ref?.designId ? renderV3Film(designV3Ref) : null;
 
-            {!readOnly && onGenerateImage ? (
-                <ImageGenPanel
-                    contentType={contentType}
-                    generating={imageGenerating}
-                    error={imageGenError}
-                    hasImages={hasMedia}
-                    focusedSlideIndex={focusedSlide}
-                    onClearFocusedSlide={() => setFocusedSlide(undefined)}
-                    onGenerate={(prompt, style) => onGenerateImage(prompt, style, focusedSlide)}
-                    onCancel={hasMedia ? undefined : () => setPickedLane(null)}
-                />
-            ) : null}
-
-            {hasMedia && !readOnly ? laneActions() : null}
-        </>
+    /**
+     * "Your media" — the brand's library, which is neither a lane nor a device
+     * picker.
+     *
+     * It sits beside Upload rather than beside the two lane cards on purpose: a
+     * file already in the library and a file on the phone end up in exactly the
+     * same place, so offering the library as a third peer card would imply a
+     * third kind of media. What it prevents is the thing it is worth a button
+     * for — uploading the same product shot for the fourth time because the
+     * previous three are only reachable from the posts they were used on.
+     */
+    const libraryBtn = () => (
+        <Pressable
+            style={({ pressed }) => [styles.laneBtn, pressed && styles.pressed]}
+            onPress={() => setLibraryOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Choose from your media"
+        >
+            <FontAwesomeIcon icon={faPhotoFilm} size={12} color={colors.primary} />
+            <Text style={styles.laneBtnText}>Your media</Text>
+        </Pressable>
     );
 
     const renderUploadLane = () => (
@@ -746,6 +716,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
                             <Text style={styles.laneBtnText}>{uploading ? "Uploading…" : "Replace"}</Text>
                         </Pressable>
                     )}
+                    {libraryBtn()}
                     {hasMedia ? (
                         <Pressable
                             style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
@@ -773,11 +744,69 @@ const MediaStage: React.FC<MediaStageProps> = ({
                     </Text>
                 );
             }
-            return <MediaLaneCards contentType={contentType} onPick={pickLane} />;
+            return (
+                <>
+                    <MediaLaneCards contentType={contentType} onPick={pickLane} busyLane={openingDesign ? "design" : null} />
+                    <View style={styles.laneActionRow}>{libraryBtn()}</View>
+                </>
+            );
         }
-        if (lane === "design") return renderDesignLane();
-        if (lane === "generate") return renderGenerateLane();
-        return renderUploadLane();
+        return (
+            <>
+                {laneControl()}
+                {lane === "design" ? renderDesignLane() : renderUploadLane()}
+            </>
+        );
+    };
+
+    /**
+     * What the two cards become once one is picked: a control at the top of the
+     * section, with the other lane one tap away.
+     *
+     * Only while the lane is still reversible. Once media exists the lane is a
+     * fact about the content, not a preference — switching would have to throw
+     * work away, and "Clear" already says that honestly.
+     */
+    const laneControl = () => {
+        // Lifted into media-lane.ts and tested there: the rule is "has this
+        // content got anything in it", every kind of media has to be named,
+        // and forgetting one leaves the pills up beside media that exists.
+        const reversible = laneIsReversible({ hasMedia, designV3Ref, readOnly });
+        if (!reversible) return null;
+        const offered = lanesFor(contentType);
+        if (offered.length < 2) return null;
+        return (
+            <View style={styles.laneControl}>
+                {offered.map((l) => {
+                    const active = l === lane;
+                    return (
+                        <Pressable
+                            key={l}
+                            style={({ pressed }) => [
+                                styles.lanePill,
+                                active && styles.lanePillActive,
+                                pressed && styles.pressed,
+                            ]}
+                            onPress={() => {
+                                if (!active) pickLane(l);
+                            }}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: active }}
+                            accessibilityLabel={l === "design" ? "Design with AI" : "Upload your own"}
+                        >
+                            <FontAwesomeIcon
+                                icon={l === "design" ? faWandMagicSparkles : faArrowUpFromBracket}
+                                size={11}
+                                color={active ? colors.text : colors.textSecondary}
+                            />
+                            <Text style={[styles.lanePillText, active && styles.lanePillTextActive]}>
+                                {l === "design" ? "Design with AI" : "Upload your own"}
+                            </Text>
+                        </Pressable>
+                    );
+                })}
+            </View>
+        );
     };
 
     return (
@@ -785,12 +814,11 @@ const MediaStage: React.FC<MediaStageProps> = ({
             {/* The heading names a REGION of the editor, exactly like CAPTION and
                 HASHTAGS below it, so it is a section label outside the card —
                 not a bold title inside one, which made a peer read as a
-                different kind of thing. The chips ride with it: the ratio and
-                the render status describe the section, not its contents. */}
+                different kind of thing. The ratio chip rides with it: it
+                describes the section, not its contents. */}
             <SectionLabel
                 right={
                     <>
-                        {designRenderState ? <DesignRenderChip state={designRenderState} /> : null}
                         {spec.aspectLabel ? (
                             <View style={styles.ratioChip}>
                                 <Text style={styles.ratioChipText}>{spec.aspectLabel}</Text>
@@ -805,6 +833,16 @@ const MediaStage: React.FC<MediaStageProps> = ({
                 {renderBody()}
 
                 {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+                <AssetsPanel
+                    visible={libraryOpen}
+                    onClose={() => setLibraryOpen(false)}
+                    onPick={(asset) => handleLibraryPick([asset])}
+                    // Several at a time only where several can land: on a
+                    // single-image post the second pick would replace the first.
+                    onPickMany={spec.multi ? handleLibraryPick : undefined}
+                    kinds={[(spec.kind === "video" ? "video" : "image") as AssetKind]}
+                />
 
                 {previewOpen ? (
                     <AssetPreviewModal
@@ -832,6 +870,72 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             shadowRadius: 8,
             shadowOpacity: 0.07,
             elevation: 3,
+        },
+        timelineCard: {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 12,
+            padding: 16,
+            borderRadius: 14,
+            backgroundColor: colors.tag,
+        },
+        iconBadge: {
+            width: 38,
+            height: 38,
+            borderRadius: 11,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: colors.card,
+        },
+        timelineBody: { flex: 1, gap: 4 },
+        genStrip: {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            padding: 12,
+            borderRadius: 12,
+            backgroundColor: colors.tag,
+        },
+        genStripText: {
+            flex: 1,
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            color: colors.textSecondary,
+        },
+        clipLanded: { gap: 10 },
+        clipFrame: {
+            alignSelf: "center",
+            borderRadius: 12,
+            overflow: "hidden",
+            backgroundColor: colors.black ?? "#000",
+        },
+        clipFill: { width: "100%", height: "100%" },
+        clipOpen: {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            alignSelf: "flex-start",
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 10,
+            backgroundColor: colors.tag,
+        },
+        clipOpenText: {
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            fontWeight: "600",
+            color: colors.primary,
+        },
+        timelineTitle: {
+            fontSize: fs(14),
+            lineHeight: lh(19),
+            fontWeight: "800",
+            color: colors.text,
+        },
+        timelineSub: {
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            color: colors.textSecondary,
         },
         ratioChip: {
             paddingHorizontal: 10,
@@ -1001,13 +1105,6 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             alignItems: "center",
             justifyContent: "center",
         },
-        slideTileFocused: {
-            shadowColor: colors.primary,
-            shadowOffset: { width: 0, height: 0 },
-            shadowRadius: 10,
-            shadowOpacity: 0.9,
-            elevation: 6,
-        },
         orderBadge: {
             position: "absolute",
             bottom: 6,
@@ -1037,23 +1134,6 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             justifyContent: "center",
             backgroundColor: colors.tag,
         },
-        slideAiBtn: {
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingHorizontal: 9,
-            paddingVertical: 4,
-            borderRadius: 8,
-            backgroundColor: colors.tag,
-        },
-        slideAiText: {
-            fontSize: fs(11),
-            fontWeight: "700",
-            color: colors.textSecondary,
-        },
-        slideAiTextActive: {
-            color: colors.primary,
-        },
         removeBtn: {
             position: "absolute",
             top: 8,
@@ -1066,12 +1146,54 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             backgroundColor: colors.backdropStrong,
         },
 
+        laneControl: {
+            flexDirection: "row",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 6,
+            marginBottom: 12,
+        },
+        // ── The lane switch ──
+        // Deliberately quiet. It used to be a filled primary pill, identical to
+        // the approach tabs below it, so two rows of navigation shouted equally
+        // — while the lane is a decision the user made a step ago and the
+        // approach is the one in front of them. This is now a "you are here,
+        // tap to go back" control: no fill on the inactive side, a soft one on
+        // the active side, and no primary anywhere.
+        lanePill: {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingVertical: 5,
+            paddingHorizontal: 10,
+            borderRadius: 999,
+            backgroundColor: "transparent",
+        },
+        lanePillActive: {
+            backgroundColor: colors.tag,
+        },
+        lanePillText: {
+            fontSize: fs(11.5),
+            lineHeight: lh(15),
+            fontWeight: "600",
+            color: colors.textSecondary,
+        },
+        lanePillTextActive: {
+            // Text colour, not onPrimary: the active lane now sits on a soft
+            // tag fill rather than a primary one.
+            color: colors.text,
+        },
         laneActionRow: {
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "center",
             flexWrap: "wrap",
             gap: 10,
+        },
+        // Dimmed, not hidden: the label still has to be readable while it
+        // waits, or the busy state is a flicker of empty space.
+        laneBtnBusy: {
+            opacity: 0.6,
         },
         laneBtn: {
             flexDirection: "row",
@@ -1116,6 +1238,48 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             fontSize: fs(13),
             fontWeight: "600",
             color: colors.textSecondary,
+        },
+        generating: {
+            alignItems: "center",
+            gap: 10,
+            paddingVertical: 26,
+            paddingHorizontal: 16,
+        },
+        generatingStep: {
+            fontSize: fs(14),
+            lineHeight: lh(19),
+            fontWeight: "600",
+            color: colors.text,
+            textAlign: "center",
+        },
+        briefEcho: {
+            alignSelf: "stretch",
+            maxWidth: 460,
+            width: "100%",
+            marginHorizontal: "auto",
+            backgroundColor: colors.tag,
+            borderRadius: 10,
+            paddingVertical: 10,
+            paddingHorizontal: 12,
+            gap: 4,
+        },
+        briefEchoLabel: {
+            fontSize: fs(10),
+            lineHeight: lh(13),
+            fontWeight: "700",
+            letterSpacing: 0.8,
+            color: colors.textSecondary,
+        },
+        briefEchoText: {
+            fontSize: fs(12.5),
+            lineHeight: lh(18),
+            color: colors.text,
+        },
+        generatingHint: {
+            fontSize: fs(11.5),
+            lineHeight: lh(16),
+            color: colors.textSecondary,
+            textAlign: "center",
         },
         lockedEmpty: {
             fontSize: fs(13),

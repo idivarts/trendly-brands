@@ -16,6 +16,7 @@ import {
     faChevronLeft,
     faChevronRight,
     faClockRotateLeft,
+    faFilm,
     faImage,
     faLock,
     faPaperPlane,
@@ -46,6 +47,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fs, IS_MOBILE_TYPE, lh } from "@/constants/Typography";
+import { uploadPickedMedia } from "@/hooks/use-studio-upload";
+import { useBrandContext } from "@/contexts/brand-context.provider";
 
 // Readable column width for the conversation in the wide (split) layout — the
 // chat doesn't stretch full-bleed; messages + composer sit in a centered column.
@@ -137,6 +140,26 @@ interface AIChatPanelProps {
      * producing anything, so it does not wait forever.
      */
     onBusyChange?: (busy: boolean) => void;
+    /**
+     * The text of a message the user just sent, before the reply.
+     *
+     * For a host that has to react to what was ASKED rather than to what
+     * comes back — the Design Studio names an untitled film from its first
+     * prompt. Fired on every send, so a host that only wants the first has
+     * to decide that itself; this panel does not know what "first" means
+     * for the thing it is embedded in.
+     */
+    onUserMessage?: (text: string) => void;
+    /**
+     * The live "what the AI is doing right now" label, lifted for callers that
+     * show their own waiting state elsewhere on the page.
+     *
+     * These are REAL steps: the backend pushes a `status` frame naming each
+     * tool as it runs ("Designing your visual…", "Generating an image…"), so
+     * whoever renders this is reporting work, not animating a script. Empty
+     * between steps, and when the turn ends.
+     */
+    onStatusChange?: (status: string) => void;
 
     /**
      * Hero (empty-draft) state, shown when `scope="all"` and no conversation is
@@ -153,6 +176,13 @@ interface AIChatPanelProps {
      * onboarding step. Parent should clear it after observing send.
      */
     initialMessage?: string;
+    /**
+     * Images to send WITH `initialMessage` — the same channel a manual send
+     * uses for attached images, so a brief composed elsewhere on the page can
+     * hand the AI the references it was given. Without this the composer's
+     * reference tray would collect images the model never sees.
+     */
+    initialImages?: string[];
     /** Notified after `initialMessage` has been dispatched. */
     onInitialMessageSent?: () => void;
 
@@ -206,6 +236,31 @@ interface AIChatPanelProps {
     hideHeader?: boolean;
 
     /**
+     * A line under the header title, for a host that has a running status
+     * to show and nowhere good to put it.
+     *
+     * The Design Studio had a status strip of its own above this panel,
+     * which spent a band of the column on one sentence and pushed the
+     * conversation down. The header already names the panel; the line
+     * underneath it is where "Writing the design…" belongs.
+     */
+    subtitle?: string;
+    /** Colours the subtitle as a problem rather than progress. */
+    subtitleBad?: boolean;
+
+    /**
+     * Rendered immediately ABOVE the composer, under the thread.
+     *
+     * For the host's own state — work running somewhere else, a failure
+     * and the action that clears it. It goes here because this is where
+     * the user is looking and typing: the Design Studio put its status
+     * strip at the top of the page and its retry at the very bottom of
+     * the left column, and in a screen whose whole left side is a
+     * conversation both were somewhere the user never looks.
+     */
+    composerNotice?: React.ReactNode;
+
+    /**
      * Vertical alignment of the message list. "bottom" (default) anchors to the
      * input like a side-panel chat; "top" flows messages downward like a guided
      * wizard — better for a full-page onboarding flow with few messages.
@@ -252,8 +307,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     heroSuggestions,
     onControlsChange,
     onBusyChange,
+    onUserMessage,
+    onStatusChange,
     initialConversationId,
     initialMessage,
+    initialImages,
     onInitialMessageSent,
     focusItems = [],
     onRemoveFocusItem,
@@ -266,6 +324,9 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     onBack,
     onOnboardingComplete,
     hideHeader = false,
+    subtitle,
+    subtitleBad = false,
+    composerNotice,
     messageAlign = "bottom",
     parentHandlesSafeArea = false,
     parentHandlesSafeBottom = false,
@@ -450,10 +511,10 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         setStartingConversation(true);
         // Attach the current focus items to the auto-sent message, just like a
         // manual send does, then clear them.
-        sendMessage(initialMessage, focusItems, selectedModel, undefined, getLiveContent?.());
+        sendMessage(initialMessage, focusItems, selectedModel, initialImages, getLiveContent?.());
         focusItems.forEach((f) => onRemoveFocusItem?.(f.id));
         onInitialMessageSent?.();
-    }, [initialMessage, notReady, sendMessage, selectedModel, onInitialMessageSent]);
+    }, [initialMessage, initialImages, notReady, sendMessage, selectedModel, onInitialMessageSent]);
 
     // Drop the starting flag as soon as the conversation shows life — the first
     // message lands (optimistic bubble or committed history) or the assistant
@@ -496,14 +557,48 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const [input, setInput] = useState("");
     const listRef = useRef<FlatList>(null);
     const { uploadFileUri } = useAWSContext();
+    // Needed only for a video: it is filed against the brand's media library,
+    // which is what gives it an id and an ingest.
+    const { selectedBrand } = useBrandContext();
+    const brandId = selectedBrand?.id;
 
     // Pending attachments for the next message: picked locally, uploaded to S3,
     // shown as chips until the message is sent. Send is blocked while uploading.
-    type PendingImage = { key: string; uri: string; url?: string; uploading: boolean; failed?: boolean };
+    //
+    // ── Two kinds, two destinations ──────────────────────────────────────
+    // An image rides on the message as a URL, because the model can look at
+    // it. A video cannot be looked at: it goes to the brand's media library
+    // instead, whose confirm step starts the ingest (probe, stills,
+    // transcript, shot list) — and the message carries the ASSET ID as a
+    // focus, so the model reads what was learned with get_footage. Sending
+    // a video URL to a multimodal model gets nothing at all.
+    type PendingImage = {
+        key: string;
+        uri: string;
+        url?: string;
+        uploading: boolean;
+        failed?: boolean;
+        /** Set for a video: the media-library id get_footage takes. */
+        assetId?: string;
+        kind: "image" | "video";
+    };
     const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
     const uploadingImages = pendingImages.some((p) => p.uploading);
     const readyImageUrls = useMemo(
-        () => pendingImages.filter((p) => p.url).map((p) => p.url as string),
+        () => pendingImages.filter((p) => p.kind === "image" && p.url).map((p) => p.url as string),
+        [pendingImages]
+    );
+    // Attached videos become focus items at send time, beside whatever the
+    // host was already focused on.
+    const footageFocus: Focus[] = useMemo(
+        () =>
+            pendingImages
+                .filter((p) => p.kind === "video" && p.assetId)
+                .map((p) => ({
+                    id: `footage-${p.assetId}`,
+                    focusText: "Attached video",
+                    focusArea: { type: "footage", assetId: p.assetId as string } as const,
+                })),
         [pendingImages]
     );
 
@@ -513,11 +608,29 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const handleAttach = useCallback(async () => {
         if (readOnly || tokensExhausted || busy) return;
         try {
-            const picked = await pickMedia("image");
+            const picked = await pickMedia("all");
             if (!picked) return;
+            const kind = picked.type === "video" ? "video" : "image";
             const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-            setPendingImages((prev) => [...prev, { key, uri: picked.uri, uploading: true }]);
+            setPendingImages((prev) => [...prev, { key, uri: picked.uri, uploading: true, kind }]);
             try {
+                if (kind === "video") {
+                    // Into the media library, not the generic attachment
+                    // bucket: the confirm step inside this is what starts the
+                    // ingest, and an upload that skips it leaves footage
+                    // nothing can answer questions about.
+                    if (!brandId) throw new Error("no brand");
+                    const up = await uploadPickedMedia(picked, brandId);
+                    if (!up.mediaId) throw new Error("no media id");
+                    setPendingImages((prev) =>
+                        prev.map((p) =>
+                            p.key === key
+                                ? { ...p, url: up.url, assetId: up.mediaId, uploading: false }
+                                : p
+                        )
+                    );
+                    return;
+                }
                 const uploaded = await uploadFileUri({
                     id: picked.assetId ?? picked.uri,
                     localUri: picked.uri,
@@ -535,7 +648,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         } catch {
             // picker error — ignore
         }
-    }, [readOnly, tokensExhausted, busy, uploadFileUri]);
+    }, [readOnly, tokensExhausted, busy, uploadFileUri, brandId]);
 
     const removePendingImage = useCallback((key: string) => {
         setPendingImages((prev) => prev.filter((p) => p.key !== key));
@@ -597,7 +710,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     const handleSend = () => {
         const trimmed = input.trim();
         if (readOnly || tokensExhausted || isStreaming || busy || uploadingImages) return;
-        if (!trimmed && readyImageUrls.length === 0) return;
+        if (!trimmed && readyImageUrls.length === 0 && footageFocus.length === 0) return;
         // Starting a brand-new conversation (e.g. from the hero/starter) requires
         // an async createThread round-trip before streaming begins. Flip on the
         // loader now so the user leaves the starter immediately instead of sitting
@@ -605,9 +718,15 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         // bubble lands / streaming starts. Clear it too if the send never goes out.
         const startingNew = !activeThreadId;
         if (startingNew) setStartingConversation(true);
+        // After the guards, so a send this panel refuses does not count,
+        // and before the await, so the host reacts at the same moment the
+        // user's own bubble appears rather than when the reply lands.
+        // ⚠️ A send that fails LATER still fires this: the host is being
+        // told what the user asked for, not that it arrived.
+        if (trimmed) onUserMessage?.(trimmed);
         sendMessage(
             trimmed,
-            focusItems,
+            [...focusItems, ...footageFocus],
             selectedModel,
             readyImageUrls.length > 0 ? readyImageUrls : undefined,
             getLiveContent?.()
@@ -624,7 +743,10 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     };
 
     const canSend =
-        !isStreaming && !busy && !uploadingImages && (!!input.trim() || readyImageUrls.length > 0);
+        !isStreaming &&
+        !busy &&
+        !uploadingImages &&
+        (!!input.trim() || readyImageUrls.length > 0 || footageFocus.length > 0);
 
     // ── History view helpers ─────────────────────────────────────────────────
     useEffect(() => {
@@ -656,6 +778,10 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     useEffect(() => {
         onBusyChange?.(isStreaming);
     }, [isStreaming, onBusyChange]);
+
+    useEffect(() => {
+        onStatusChange?.(statusLabel);
+    }, [statusLabel, onStatusChange]);
 
     // "Expand" — open the active conversation in the full Playground. Deep-links
     // with its id so the Playground opens it by default. Only meaningful from a
@@ -747,6 +873,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     // the hero empty state.
     const composerStack = (
         <>
+            {/* The host's own state, directly over the box being typed in. */}
+            {!!composerNotice && (
+                <View style={splitMode ? styles.centered : undefined}>{composerNotice}</View>
+            )}
+
             {/* Low / critical token warning — non-blocking. */}
             <View style={splitMode ? styles.centered : undefined}>
                 <TokenMeterNotice tokens={tokens} />
@@ -762,7 +893,17 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                 >
                     {pendingImages.map((p) => (
                         <View key={p.key} style={styles.attachChip}>
-                            <Image source={{ uri: p.uri }} style={styles.attachThumb} resizeMode="cover" />
+                            {/* A video has no thumbnail to show here — the
+                                picker hands back a file URI, not a poster —
+                                so it gets a film mark instead of an <Image>
+                                that would render as a blank square. */}
+                            {p.kind === "video" ? (
+                                <View style={[styles.attachThumb, styles.attachVideo]}>
+                                    <FontAwesomeIcon icon={faFilm} size={16} color={colors.primary} />
+                                </View>
+                            ) : (
+                                <Image source={{ uri: p.uri }} style={styles.attachThumb} resizeMode="cover" />
+                            )}
                             {p.uploading && (
                                 <View style={styles.attachOverlay}>
                                     <ActivityIndicator size="small" color={colors.onPrimary} />
@@ -790,6 +931,18 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                 tokens, send) on a roomy row below for easy mobile tapping. */}
             <View style={[styles.inputArea, splitMode && styles.centered]}>
                 <View style={styles.composer}>
+                    {/* ── No length cap on the composer ───────────────────
+                        There was a maxLength of 1000 here, and it did the
+                        one thing a silent cap always does: a pasted prompt
+                        longer than it arrived with the end missing, with
+                        nothing said and no way to tell from the box that
+                        anything had been dropped. The user then sends half
+                        a prompt and reads the answer to it.
+
+                        Nothing else wanted the limit. The backend puts no
+                        cap on a message, and the cost of a long one is
+                        already metered against the org's token wallet,
+                        which is the honest place for it. */}
                     <TextInput
                         style={styles.input}
                         placeholder={busy ? "Getting ready…" : placeholder}
@@ -798,7 +951,6 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                         onChangeText={setInput}
                         editable={!busy}
                         multiline
-                        maxLength={1000}
                         onKeyPress={(e: any) => {
                             // Web: Enter sends, Shift+Enter inserts a newline.
                             // Native multiline behaviour is left untouched.
@@ -832,6 +984,8 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 selectedModel={selectedModel}
                                 onSelect={setSelectedModel}
                                 compact
+                                surface="chat_panel"
+                                task={taskForModule(activeModule)}
                             />
                         </View>
                         <TokenMeterBar tokens={tokens} />
@@ -930,9 +1084,26 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 <FontAwesomeIcon icon={faChevronRight} size={11} color={colors.textSecondary} />
                             </Pressable>
                         )}
-                        <Text style={styles.panelHeaderLabel} numberOfLines={1}>
-                            {headerLabel}
-                        </Text>
+                        <View style={styles.panelHeaderText}>
+                            <Text style={styles.panelHeaderLabel} numberOfLines={1}>
+                                {headerLabel}
+                            </Text>
+                            {/* Only in the conversation, never over the
+                                history list: a status about the thing on
+                                screen is wrong when the screen is a list of
+                                other conversations. */}
+                            {!!subtitle && effectiveViewMode === "chat" && (
+                                <Text
+                                    style={[
+                                        styles.panelHeaderSub,
+                                        subtitleBad && styles.panelHeaderSubBad,
+                                    ]}
+                                    numberOfLines={1}
+                                >
+                                    {subtitle}
+                                </Text>
+                            )}
+                        </View>
                         {effectiveViewMode === "chat" ? (
                             <>
                                 {canExpand && (
@@ -1257,8 +1428,10 @@ function useStyles(
                     alignItems: "center",
                     gap: 8,
                     paddingHorizontal: isCompact ? 8 : 12,
-                    paddingTop: 10 + safeTop,
-                    paddingBottom: 10,
+                    // Tighter in a docked panel, where the column is narrow
+                    // and every band of padding is taken from the thread.
+                    paddingTop: (isCompact ? 7 : 10) + safeTop,
+                    paddingBottom: isCompact ? 7 : 10,
                     backgroundColor: colors.card,
                     shadowColor: "#000",
                     shadowOffset: { width: 0, height: 3 },
@@ -1275,12 +1448,26 @@ function useStyles(
                     justifyContent: "center",
                 },
                 iconBtnPressed: { backgroundColor: colors.tag },
+                // The title and its status line, as one column, so the icon
+                // buttons stay centred against both rather than against the
+                // title alone.
+                panelHeaderText: { flex: 1, minWidth: 0 },
                 panelHeaderLabel: {
-                    flex: 1,
                     fontSize: fs(13),
+                    lineHeight: lh(17),
                     fontWeight: "600",
                     color: colors.text,
                 },
+                panelHeaderSub: {
+                    fontSize: fs(10),
+                    lineHeight: lh(13),
+                    color: colors.textSecondary,
+                },
+                // Darkened rather than reddened, which is what the studio's
+                // own status line did: colors.red is the literal CSS "red",
+                // too loud for a line that often says something ordinary
+                // like "preparing failed, try again".
+                panelHeaderSubBad: { color: colors.text },
                 // ── Message list ─────────────────────────────────────────────
                 // Wizard mode (top-aligned) explicitly anchors to the top so a
                 // single message hugs the top of the panel. Default chat is
@@ -1483,6 +1670,13 @@ function useStyles(
                 sendBtnPressed: { opacity: 0.75 },
                 sendBtnDisabled: { opacity: 0.4, shadowOpacity: 0, elevation: 0 },
                 // ── Attach button + pending image chips ──────────────────────
+                // A video chip: the same square as a photo's, tinted, with a
+                // film mark in it.
+                attachVideo: {
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: colors.tag,
+                },
                 attachBtn: {
                     width: 40,
                     height: 40,

@@ -63,12 +63,11 @@ export interface PublishReadinessInput {
     title: string;
     hashtags: string;
     /**
-     * When the design lane owns this content: whether the design on screen has
-     * been rendered into publishable media. "stale" is the case worth gating —
-     * attachments DO exist (so the media checks below pass) but they were
-     * captured from an earlier revision, so publishing would ship a version that
-     * doesn't match what the user is looking at. Undefined when no design is
-     * involved. See DesignRenderBar.
+     * When the design lane owns this content: whether the film on screen has
+     * been exported into publishable media. "stale" is the case worth gating —
+     * attachments DO exist (so the media checks below pass) but they came from
+     * an earlier cut, so publishing would ship a video that does not match
+     * what the user is looking at. Undefined when no film is involved.
      */
     designRenderState?: "never" | "stale" | "current";
 }
@@ -92,21 +91,21 @@ export function contentPublishGates({
     const gates: PublishGate[] = [];
     const atts = attachments ?? [];
 
-    // A design is HTML until it is rendered. Check this BEFORE the media rules
-    // so the user gets the actionable message ("Render your design") instead of
-    // the generic one ("Add an image"), which would send them looking for an
-    // upload button they don't need.
+    // A film is a player page until it is rendered. Check this BEFORE the
+    // media rules so the user gets the actionable message ("Render your film")
+    // instead of the generic one ("Add an image"), which would send them
+    // looking for an upload button they don't need.
     if (designRenderState === "never") {
         gates.push({
             section: "media",
-            message: "Render your design before publishing.",
+            message: "Render your film before publishing.",
         });
         return gates;
     }
     if (designRenderState === "stale") {
         gates.push({
             section: "media",
-            message: "Re-render your design — it changed since the last render.",
+            message: "Re-render your film — it changed since the last render.",
         });
         return gates;
     }
