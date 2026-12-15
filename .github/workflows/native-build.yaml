@@ -73,6 +73,28 @@ jobs:
         with:
           xcode-version: '26.4.1'
 
+      # Android's Gradle runs on whatever JDK the runner image ships, and
+      # ubuntu-latest moved its default to Java 25 — class file major version 69.
+      # Gradle 8.14.3, which the SDK 54 prebuild generates, supports up to Java
+      # 24, so it died inside its own build-script parsing before compiling a
+      # line of app code:
+      #
+      #   BUG! exception in phase 'semantic analysis' in source unit '_BuildScript_'
+      #   Unsupported class file major version 69
+      #
+      # Pin the JDK rather than the runner image: the image's default will keep
+      # moving, and 17 is what Expo SDK 54 / RN 0.81 target. This sets JAVA_HOME
+      # for every later step, so it belongs up here with the iOS toolchain rather
+      # than next to the build.
+      #
+      # Workflow files are NOT expo-updates fingerprint inputs, so this changes
+      # no runtimeVersion and leaves the ledger untouched.
+      - uses: actions/setup-java@v4
+        if: inputs.platform == 'android'
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
       - uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
