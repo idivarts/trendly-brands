@@ -28,7 +28,14 @@
         "postinstall": "node react-native-web-fix.js && patch-package"
     },
     "jest": {
-        "preset": "jest-expo"
+        "preset": "jest-expo",
+        "testPathIgnorePatterns": [
+            "/node_modules/",
+            "<rootDir>/studio/"
+        ],
+        "modulePathIgnorePatterns": [
+            "<rootDir>/studio/"
+        ]
     },
     "dependencies": {
         "@barba/core": "^2.10.3",
