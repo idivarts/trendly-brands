@@ -19,20 +19,28 @@ export default defineConfig({
     server: {
         port: 7790,
         // `/api` and the sealed-preview routes both live on the studio-server.
-        // Proxying rather than running cross-origin keeps us clear of the
-        // `allowedHosts` write restriction described in Concern 12.
+        //
+        // The studio-server guards writes two ways: an allow-list on the Host
+        // header, and a cross-site check that compares Origin/Referer against
+        // that host. A write from this dev server is refused by default —
+        // every GET succeeds, the PUT comes back 403 (Concern 12).
+        //
+        // `changeOrigin: false` keeps the Host header as this dev server's own
+        // origin, so Host and Origin agree and the request reads as same-site.
+        // Telling the studio-server to allow that host is then the documented
+        // way in — start it with:
+        //
+        //     HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=localhost:7790 npx hyperframes preview <dir>
+        //
+        // Do NOT instead rewrite the Origin header here. That satisfies the
+        // check for *any* caller, so any page open in the developer's browser
+        // could write to their project through this proxy. The allow-list
+        // keeps the cross-site check doing its job.
         proxy: {
             "/api": {
                 target: apiOrigin,
-                changeOrigin: true,
+                changeOrigin: false,
                 ws: true,
-                // `createStudioApi` rejects any write whose Origin is not its
-                // own: a PUT from this dev server comes back 403 while every
-                // GET succeeds (Concern 12, confirmed by probe in Phase 1).
-                // Rewriting Origin on the way out is the dev answer. In
-                // production the SPA is served from the same origin as the
-                // API, so nothing here applies.
-                headers: { Origin: apiOrigin },
             },
         },
     },

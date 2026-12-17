@@ -30,6 +30,7 @@
     "jest": {
         "preset": "jest-expo",
         "testPathIgnorePatterns": [
+            "/node_modules/",
             "<rootDir>/studio/"
         ],
         "modulePathIgnorePatterns": [

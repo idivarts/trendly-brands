@@ -18,6 +18,15 @@ const escaped = studioDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Metro tests blockList against absolute paths, so anchoring to the resolved
 // directory avoids catching anything else that happens to be named "studio".
-config.resolver.blockList = new RegExp(`^${escaped}${path.sep === "\\" ? "\\\\" : "/"}.*`);
+const studioBlock = new RegExp(`^${escaped}${path.sep === "\\" ? "\\\\" : "/"}.*`);
+
+// APPEND. Expo's default blockList is an array — `.expo/types` and
+// `**/__tests__/**` — and assigning over it silently drops both.
+const existing = config.resolver.blockList;
+config.resolver.blockList = Array.isArray(existing)
+    ? [...existing, studioBlock]
+    : existing
+      ? [existing, studioBlock]
+      : [studioBlock];
 
 module.exports = config;
