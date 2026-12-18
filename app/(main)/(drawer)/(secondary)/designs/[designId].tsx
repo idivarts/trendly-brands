@@ -1127,7 +1127,14 @@ const DesignDetail = () => {
                         accessibilityLabel={
                             notesOpen ? `${notes.title}, hide` : `${notes.title}, show`
                         }
+                        // Both, deliberately. accessibilityState is the
+                        // native API; react-native-web 0.21 dropped it in
+                        // favour of forwarding aria-* props, so on web the
+                        // element shipped with no aria-expanded at all until
+                        // this line — checked on the rendered page, not
+                        // assumed.
                         accessibilityState={{ expanded: notesOpen }}
+                        aria-expanded={notesOpen}
                     >
                         <Text style={styles.noticeTitle}>
                             {notes.title} {notesOpen ? "▴" : "▾"}
