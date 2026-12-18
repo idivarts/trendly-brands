@@ -34,6 +34,10 @@ import {
     type DesignStatusFields,
 } from "@/components/designs/design-status";
 import {
+    checkNotice,
+    type DesignCheckFields,
+} from "@/components/designs/design-warnings";
+import {
     sceneAt,
     timelineDurationMs,
     timelineTracks,
@@ -107,7 +111,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "
  */
 
 /** A design as the detail endpoint returns it. */
-interface Design extends DesignStatusFields {
+interface Design extends DesignStatusFields, DesignCheckFields {
     id: string;
     name: string;
     contentId?: string;
@@ -157,6 +161,15 @@ const DesignDetail = () => {
     const [gate, setGate] = useState<string | null>(null);
     // Why the last inspector edit was refused, shown beside the controls.
     const [editError, setEditError] = useState<string | null>(null);
+    /**
+     * Whether the gate's notes are open.
+     *
+     * Closed to start, and NOT keyed to the design: a user who opens the notes
+     * on one film has said they want to read these notes, not that film's in
+     * particular, and re-closing them on every poll of a screen that refetches
+     * every five seconds would shut the panel under their eyes.
+     */
+    const [notesOpen, setNotesOpen] = useState(false);
     // The film as words. Fetched beside the design rather than carried on
     // it: it is derived from the project, and a copy on the document would
     // be a second thing to keep in step with the film.
@@ -1062,7 +1075,7 @@ const DesignDetail = () => {
     // page header showed and the chat did not, so a preparation looked
     // like nothing happening — or the failure and the action that clears
     // it.
-    const composerNotice =
+    const statusStrip =
         !status.busy && !status.bad ? null : (
             <View style={[styles.notice, status.bad && styles.noticeBad]}>
                 {status.busy ? (
@@ -1087,6 +1100,62 @@ const DesignDetail = () => {
                     </Pressable>
                 )}
             </View>
+        );
+
+    // ── What the gate let through, over the box they type in ────────────
+    // The same strip as the one above, in the same place, because it answers
+    // the same question about the same film: something here is worth knowing
+    // before you press Render. It is NOT folded into designStatus — every
+    // state that one reports is busy or bad and carries a "Try again", and
+    // this film is finished, renders, and would reach the same answer if the
+    // gate ran again. See components/designs/design-warnings.ts.
+    //
+    // A warning, not a block: the Render button is untouched. The reasoning
+    // is written down at CHECK_WARNINGS_BLOCK_RENDER.
+    const notes = checkNotice(design);
+    const checkStrip = !notes ? null : (
+        <View style={[styles.notice, styles.noticeWarn]}>
+            <View style={[styles.noticeDot, styles.noticeDotWarn]} />
+            <View style={styles.noticeBody}>
+                {notes.foldable ? (
+                    <Pressable
+                        onPress={() => setNotesOpen((open) => !open)}
+                        accessibilityRole="button"
+                        // The count alone says nothing about what it will do,
+                        // and a screen reader reaches the title before any of
+                        // the lines it hides.
+                        accessibilityLabel={
+                            notesOpen ? `${notes.title}, hide` : `${notes.title}, show`
+                        }
+                        accessibilityState={{ expanded: notesOpen }}
+                    >
+                        <Text style={styles.noticeTitle}>
+                            {notes.title} {notesOpen ? "▴" : "▾"}
+                        </Text>
+                    </Pressable>
+                ) : (
+                    <Text style={styles.noticeTitle}>{notes.title}</Text>
+                )}
+                {(notesOpen || !notes.foldable) &&
+                    notes.lines.map((line, i) => (
+                        <Text key={`${i}-${line}`} style={styles.noticeText}>
+                            {line}
+                        </Text>
+                    ))}
+            </View>
+        </View>
+    );
+
+    // Both strips, the state of the work first and then what the gate had to
+    // say — so the line nearest the composer is the one about the film
+    // itself, which in the ordinary case (nothing running, nothing failed) is
+    // the only one there is.
+    const composerNotice =
+        !statusStrip && !checkStrip ? null : (
+            <>
+                {statusStrip}
+                {checkStrip}
+            </>
         );
 
     // ⚠️ Not before the route has resolved. useLocalSearchParams returns {}
@@ -1517,12 +1586,24 @@ function useStyles(colors: ReturnType<typeof Colors>) {
                     backgroundColor: colors.tag,
                 },
                 noticeBad: { backgroundColor: withAlpha(colors.primary, 0.1) },
+                noticeWarn: { backgroundColor: withAlpha(colors.yellow, 0.12) },
                 noticeDot: {
                     width: 7,
                     height: 7,
                     marginTop: 5,
                     borderRadius: 4,
                     backgroundColor: colors.red,
+                },
+                noticeDotWarn: { backgroundColor: colors.yellow },
+                // The gate's strip stacks a headline over one line per
+                // finding, so its text needs a column of its own — the
+                // failure strip is a single sentence and a button in a row.
+                noticeBody: { flex: 1, gap: 2 },
+                noticeTitle: {
+                    fontSize: fs(11),
+                    lineHeight: lh(16),
+                    fontWeight: "600",
+                    color: colors.text,
                 },
                 noticeText: {
                     flex: 1,
