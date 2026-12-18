@@ -1211,6 +1211,22 @@ const DesignDetail = () => {
             subtitle={status.bad ? status.text : status.detail || "Ready when you are."}
             subtitleBad={status.bad}
             composerNotice={composerNotice}
+            // ── The two dead bands, and where they came from ─────────────
+            // The panel self-insets for the notch and the home indicator
+            // when it is mounted edge-to-edge. Here it is not: the page
+            // header above it already clears the status bar, and the
+            // AppLayout around it already insets the bottom. So on a phone
+            // both insets were applied twice — a white band between the
+            // pane tabs and the panel's title, and another under the
+            // composer, each the height of a system inset and neither of
+            // them anything.
+            parentHandlesSafeArea
+            // The screen is already named, in the page header directly
+            // above. A second solid title bar underneath it spent a band
+            // of a one-column phone layout saying so again, so the
+            // controls float over the thread instead and the thread runs
+            // the full height.
+            floatingHeader
         />
     );
 
