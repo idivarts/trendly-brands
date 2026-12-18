@@ -108,7 +108,14 @@ const EditableTitle: React.FC<{
                 accessibilityRole="button"
                 accessibilityLabel={`Rename ${value}`}
             >
-                <Text style={style}>{value}</Text>
+                {/* One line, ellipsised. A page title is a landmark, not
+                    content: an AI-named design is a whole sentence, and
+                    letting it wrap pushed the Brief/Film/Layers tabs and
+                    the stage down the screen on a phone. The full name is
+                    still reachable — press it and the field holds it. */}
+                <Text style={style} numberOfLines={1} ellipsizeMode="tail">
+                    {value}
+                </Text>
             </Pressable>
         );
     }
@@ -210,10 +217,22 @@ const PageHeader: React.FC<PageHeaderProps> = ({
                                 inputStyle={styles.headerTitleInput}
                             />
                         ) : (
-                            <Text style={styles.headerTitle}>{title}</Text>
+                            <Text
+                                style={styles.headerTitle}
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                            >
+                                {title}
+                            </Text>
                         )}
                         {subtitle && xl ? (
-                            <Text style={styles.headerSubtitle}>{subtitle}</Text>
+                            <Text
+                                style={styles.headerSubtitle}
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                            >
+                                {subtitle}
+                            </Text>
                         ) : null}
                     </View>}
                 {showActions && (hasActionButtons || hasSplitButtons || hasRightComponent) && (
