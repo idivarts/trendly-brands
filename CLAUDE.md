@@ -67,14 +67,6 @@ A `compact` / `isCompact` prop means *"the docked desktop panel is narrow"*. It
 must **not** shrink type on a phone, where that panel is full-screen anyway —
 see the `&& !IS_MOBILE_TYPE` pattern in `AIChatPanel` / `MarkdownMessage`.
 
-**Carve-out — `studio/` is exempt.** `studio/` is the web Design Studio: a
-separate Vite + DOM React app built on `@hyperframes/studio`, with its own
-`package.json` and `tsconfig.json`. `fs()` / `lh()` / `fbox()` are React
-Native helpers and have no meaning there — type scales through HyperFrames'
-own theme tokens. Do not import `constants/Typography.ts` into `studio/`,
-and do not flag a raw `fontSize` inside it. Everywhere else in this app the
-rule above still holds.
-
 `constants/__tests__/Typography.test.ts` locks the web-identity contract in.
 Currently applied across `components/{content-calendar,content-strategy,contents,shared,ai,rich-text-editor}`,
 the `(content)` routes, and the billing/sharing widgets they embed.
