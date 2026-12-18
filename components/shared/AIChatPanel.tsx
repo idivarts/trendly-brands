@@ -49,6 +49,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fs, IS_MOBILE_TYPE, lh } from "@/constants/Typography";
 import { withAlpha } from "@/utils/color";
+import { LinearGradient } from "expo-linear-gradient";
 import { uploadPickedMedia } from "@/hooks/use-studio-upload";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 
@@ -1118,6 +1119,29 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                         // the touch.
                         pointerEvents={headerFloats ? "box-none" : "auto"}
                     >
+                        {/* ── The fade, and why a plain transparent header
+                            does not work ─────────────────────────────────
+                            A thread is full-width text and the controls are
+                            three icons and a title: leave the gaps between
+                            them clear and a message does not pass BEHIND the
+                            header, it collides with it — "Design Studio" and
+                            "…it'll appear beside you shortly" on the same
+                            line, both legible, neither readable.
+
+                            So the strip is a gradient from the panel's own
+                            colour at the top to nothing at the bottom. Text
+                            dissolves into it on the way up instead of
+                            crashing into the title, and the thread is still
+                            visibly running underneath — which is the whole
+                            point of floating the header. */}
+                        {headerFloats && (
+                            <LinearGradient
+                                colors={[colors.card, withAlpha(colors.card, 0.92), withAlpha(colors.card, 0)]}
+                                locations={[0, 0.6, 1]}
+                                style={styles.panelHeaderScrim}
+                                pointerEvents="none"
+                            />
+                        )}
                         {onBack && (
                             <Pressable
                                 onPress={onBack}
@@ -1548,6 +1572,16 @@ function useStyles(
                 // it is unreadable the moment a message passes under. A pill
                 // that hugs its words rather than a bar across the panel —
                 // it is a tag now, not a header.
+                panelHeaderScrim: {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    // Past the header's own height: a gradient that stops
+                    // exactly where the controls do has a visible bottom
+                    // edge, which is the band again, drawn in a fade.
+                    bottom: -14,
+                },
                 panelHeaderPill: {
                     // ⚠️ flexBasis too, not just flexGrow. The base style is
                     // `flex: 1`, which is grow 1 / shrink 1 / BASIS 0 — turn
