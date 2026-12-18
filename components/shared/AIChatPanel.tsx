@@ -36,6 +36,7 @@ import {
     Image,
     Keyboard,
     KeyboardAvoidingView,
+    LayoutChangeEvent,
     Modal,
     Platform,
     Pressable,
@@ -47,6 +48,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fs, IS_MOBILE_TYPE, lh } from "@/constants/Typography";
+import { withAlpha } from "@/utils/color";
+import { LinearGradient } from "expo-linear-gradient";
 import { uploadPickedMedia } from "@/hooks/use-studio-upload";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 
@@ -285,6 +288,22 @@ interface AIChatPanelProps {
      * `parentHandlesSafeArea` is set. Defaults to false.
      */
     parentHandlesSafeBottom?: boolean;
+
+    /**
+     * Draw the header as floating chrome over the thread instead of as a
+     * solid bar above it.
+     *
+     * The bar is a band of a narrow column spent on a title the user read
+     * once. Floating, the thread owns the whole height and scrolls under
+     * the controls, which keep a tinted pill behind them so they stay
+     * legible over whatever passes beneath.
+     *
+     * Opt-in, because it is only right where the host already names the
+     * screen — the Design Studio has the design's name in its page header
+     * directly above, so the panel's own title is the second one. A panel
+     * that IS the screen still needs its solid bar.
+     */
+    floatingHeader?: boolean;
 }
 
 /**
@@ -324,6 +343,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     onBack,
     onOnboardingComplete,
     hideHeader = false,
+    floatingHeader = false,
     subtitle,
     subtitleBad = false,
     composerNotice,
@@ -365,7 +385,28 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
         };
     }, []);
     const safeBottom = keyboardVisible ? 0 : rawSafeBottom;
-    const styles = useStyles(colors, isCompact, safeTop, safeBottom, messageAlign);
+
+    // How tall the floating header is, measured rather than assumed: it
+    // carries a subtitle on some screens and not others, and a guess that
+    // is too small clips the oldest message under the controls while one
+    // that is too large leaves the band this change exists to remove.
+    // Zero until it is measured, and zero forever when the header does not
+    // float — nothing then reserves any space.
+    const [floatHeaderH, setFloatHeaderH] = useState(0);
+    const onFloatHeaderLayout = useCallback(
+        (e: LayoutChangeEvent) => {
+            if (!floatingHeader) return;
+            const h = Math.round(e.nativeEvent.layout.height);
+            setFloatHeaderH((prev) => (prev === h ? prev : h));
+        },
+        [floatingHeader]
+    );
+    // The thread reserves the header's height whenever the header floats.
+    // Safe to decide before the view mode is known: the two styles it feeds
+    // (the message list and the empty state) belong to the chat view, and
+    // the history list uses neither.
+    const headerInset = floatingHeader ? floatHeaderH : 0;
+    const styles = useStyles(colors, isCompact, safeTop, safeBottom, messageAlign, headerInset);
 
     // KeyboardAvoidingView's `padding` math is `frame.y + frame.height - keyboardY`,
     // where `frame.y` is the view's PARENT-relative offset but `keyboardY` is in
@@ -446,6 +487,10 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     // default, so the panel opens to the empty placeholder chat).
     const splitMode = layout === "split" && xl;
     const effectiveViewMode = splitMode ? "chat" : viewMode;
+    // Floating is for the THREAD. The history view is a list of rows, not
+    // something to see through: floating the bar over it would just hide its
+    // first row behind the controls, with no scroll under them to justify it.
+    const headerFloats = floatingHeader && effectiveViewMode === "chat";
     const [historyOpen, setHistoryOpen] = useState(false);
 
     // Header clock icon: in split mode it opens/closes the left list; in the
@@ -1035,7 +1080,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                         <Text style={styles.historyPaneTitle} numberOfLines={1}>Conversations</Text>
                         <Pressable
                             onPress={() => setHistoryOpen(false)}
-                            style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                            style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                             accessibilityRole="button"
                             accessibilityLabel="Close conversations"
                             hitSlop={6}
@@ -1061,11 +1110,46 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
             >
                 {/* ── Header — capped at 3 elements (per design critique) ───── */}
                 {!hideHeader && (
-                    <View style={styles.panelHeader}>
+                    <View
+                        style={[styles.panelHeader, headerFloats && styles.panelHeaderFloat]}
+                        onLayout={onFloatHeaderLayout}
+                        // Floating, the bar spans the panel but only its
+                        // controls are there — a transparent strip that ate
+                        // presses would make the top of the thread dead to
+                        // the touch.
+                        pointerEvents={headerFloats ? "box-none" : "auto"}
+                    >
+                        {/* ── The fade, and why a plain transparent header
+                            does not work ─────────────────────────────────
+                            A thread is full-width text and the controls are
+                            three icons and a title: leave the gaps between
+                            them clear and a message does not pass BEHIND the
+                            header, it collides with it — "Design Studio" and
+                            "…it'll appear beside you shortly" on the same
+                            line, both legible, neither readable.
+
+                            So the strip is a gradient from the panel's own
+                            colour at the top to nothing at the bottom. Text
+                            dissolves into it on the way up instead of
+                            crashing into the title, and the thread is still
+                            visibly running underneath — which is the whole
+                            point of floating the header. */}
+                        {headerFloats && (
+                            <LinearGradient
+                                colors={[colors.card, withAlpha(colors.card, 0.92), withAlpha(colors.card, 0)]}
+                                locations={[0, 0.6, 1]}
+                                style={styles.panelHeaderScrim}
+                                pointerEvents="none"
+                            />
+                        )}
                         {onBack && (
                             <Pressable
                                 onPress={onBack}
-                                style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                                style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Go back"
                                 hitSlop={6}
@@ -1076,7 +1160,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                         {onCollapse && (
                             <Pressable
                                 onPress={onCollapse}
-                                style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                                style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Collapse panel"
                                 hitSlop={6}
@@ -1084,7 +1172,12 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 <FontAwesomeIcon icon={faChevronRight} size={11} color={colors.textSecondary} />
                             </Pressable>
                         )}
-                        <View style={styles.panelHeaderText}>
+                        <View
+                            style={[
+                                styles.panelHeaderText,
+                                headerFloats && styles.panelHeaderPill,
+                            ]}
+                        >
                             <Text style={styles.panelHeaderLabel} numberOfLines={1}>
                                 {headerLabel}
                             </Text>
@@ -1109,7 +1202,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 {canExpand && (
                                     <Pressable
                                         onPress={onExpand}
-                                        style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                                        style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                                         accessibilityRole="button"
                                         accessibilityLabel="Expand in Playground"
                                         hitSlop={6}
@@ -1121,6 +1218,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                     onPress={onToggleHistory}
                                     style={({ pressed }) => [
                                         styles.iconBtn,
+                                        headerFloats && styles.iconBtnFloat,
                                         (pressed || historyActive) && styles.iconBtnPressed,
                                     ]}
                                     accessibilityRole="button"
@@ -1131,7 +1229,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 </Pressable>
                                 <Pressable
                                     onPress={onNewChat}
-                                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                                    style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                                     accessibilityRole="button"
                                     accessibilityLabel="Start a new chat"
                                     hitSlop={6}
@@ -1142,7 +1244,11 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                         ) : (
                             <Pressable
                                 onPress={() => setViewMode("chat")}
-                                style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                                style={({ pressed }) => [
+                                    styles.iconBtn,
+                                    headerFloats && styles.iconBtnFloat,
+                                    pressed && styles.iconBtnPressed,
+                                ]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Back to chat"
                                 hitSlop={6}
@@ -1318,7 +1424,9 @@ function useStyles(
     isCompact: boolean,
     safeTop: number,
     safeBottom: number,
-    messageAlign: "top" | "bottom"
+    messageAlign: "top" | "bottom",
+    /** Height of the floating header, or 0 when the header is a solid bar. */
+    headerInset: number
 ) {
     return useMemo(
         () =>
@@ -1365,6 +1473,10 @@ function useStyles(
                     alignItems: "center",
                     paddingHorizontal: isCompact ? 14 : 20,
                     paddingVertical: isCompact ? 20 : 32,
+                    // Not inverted, so here the top is the top: the greeting
+                    // is centred in what is left under the floating header
+                    // rather than behind it.
+                    ...(headerInset > 0 ? { paddingTop: headerInset + 8 } : {}),
                 },
                 heroInner: {
                     width: "100%",
@@ -1440,12 +1552,68 @@ function useStyles(
                     elevation: 3,
                     zIndex: 1,
                 },
+                // ── Floating chrome ──────────────────────────────────
+                // Over the thread, not above it. Transparent and with the
+                // bar's shadow off, because a shadow is the one thing that
+                // would still draw the band this removes; `zIndex` keeps the
+                // controls over the list on web, where absolute children do
+                // not stack by order alone.
+                panelHeaderFloat: {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    zIndex: 5,
+                    backgroundColor: "transparent",
+                    shadowOpacity: 0,
+                    elevation: 0,
+                },
+                // The title, over moving text, needs something behind it or
+                // it is unreadable the moment a message passes under. A pill
+                // that hugs its words rather than a bar across the panel —
+                // it is a tag now, not a header.
+                panelHeaderScrim: {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    // Past the header's own height: a gradient that stops
+                    // exactly where the controls do has a visible bottom
+                    // edge, which is the band again, drawn in a fade.
+                    bottom: -14,
+                },
+                panelHeaderPill: {
+                    // ⚠️ flexBasis too, not just flexGrow. The base style is
+                    // `flex: 1`, which is grow 1 / shrink 1 / BASIS 0 — turn
+                    // the growth off and leave the basis at 0 and the pill
+                    // has no width at all to hug its words with. It renders
+                    // as a sliver with the title clipped out of existence.
+                    flexGrow: 0,
+                    flexShrink: 1,
+                    flexBasis: "auto",
+                    alignSelf: "center",
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    backgroundColor: withAlpha(colors.card, 0.9),
+                },
                 iconBtn: {
                     width: 36,
                     height: 36,
                     borderRadius: 8,
                     alignItems: "center",
                     justifyContent: "center",
+                },
+                // Round and tinted when floating, for the same reason as the
+                // pill: an icon alone over a paragraph is a smudge.
+                iconBtnFloat: {
+                    borderRadius: 999,
+                    backgroundColor: withAlpha(colors.card, 0.9),
+                    shadowColor: "#000",
+                    shadowOffset: { width: 0, height: 2 },
+                    shadowRadius: 6,
+                    shadowOpacity: 0.07,
+                    elevation: 2,
                 },
                 iconBtnPressed: { backgroundColor: colors.tag },
                 // The title and its status line, as one column, so the icon
@@ -1479,6 +1647,18 @@ function useStyles(
                     flexGrow: 1,
                     ...(messageAlign === "top"
                         ? { justifyContent: "flex-start" as const }
+                        : {}),
+                    // ⚠️ paddingBOTTOM is the visual TOP here. The default
+                    // thread is an inverted FlatList, so its content
+                    // container is flipped and the two swap. Reserving the
+                    // floating header's height stops the oldest message
+                    // coming to rest underneath the controls at the end of a
+                    // scroll — it still passes under them on the way, which
+                    // is the point of floating it.
+                    ...(headerInset > 0
+                        ? messageAlign === "top"
+                            ? { paddingTop: headerInset + 8 }
+                            : { paddingBottom: headerInset + 8 }
                         : {}),
                 },
                 initLoader: {
@@ -1782,6 +1962,6 @@ function useStyles(
                     lineHeight: lh(17),
                 },
             }),
-        [colors, isCompact, safeTop, safeBottom, messageAlign]
+        [colors, isCompact, safeTop, safeBottom, messageAlign, headerInset]
     );
 }
