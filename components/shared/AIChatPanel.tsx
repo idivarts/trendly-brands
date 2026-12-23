@@ -208,6 +208,15 @@ interface AIChatPanelProps {
      * can be started. Used when the backing strategy is finalized (locked).
      */
     readOnly?: boolean;
+    /**
+     * What to say in place of the composer.
+     *
+     * The default talks about a finalized strategy, which is where
+     * readOnly started. A design checked out to someone's computer is
+     * read-only for an entirely different reason, and telling that user to
+     * duplicate their strategy would be nonsense.
+     */
+    readOnlyNote?: string;
 
     /** Layout */
     isCompact?: boolean;
@@ -336,6 +345,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     onRemoveFocusItem,
     getLiveContent,
     readOnly = false,
+    readOnlyNote,
     isCompact = false,
     placeholder = "Ask the AI Expert...",
     welcomeText,
@@ -1386,7 +1396,8 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                             <View style={[styles.readOnlyFooter, splitMode && styles.centered]}>
                                 <FontAwesomeIcon icon={faLock} size={12} color={colors.textSecondary} />
                                 <Text style={styles.readOnlyFooterText} numberOfLines={2}>
-                                    Chat is read-only — this strategy is finalized. Duplicate it to keep chatting.
+                                    {readOnlyNote ??
+                                        "Chat is read-only — this strategy is finalized. Duplicate it to keep chatting."}
                                 </Text>
                             </View>
                         ) : tokensExhausted ? (

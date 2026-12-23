@@ -1,9 +1,11 @@
 import {
+    checkedOutLine,
     designAspect,
     designFormatLabel,
     designStatus,
     hasBeenSeen,
     isAuthoring,
+    isCheckedOut,
     isRendering,
     resolveDesignGate,
 } from "../design-status";
@@ -225,5 +227,57 @@ describe("hasBeenSeen", () => {
 
     it("tolerates a missing design", () => {
         expect(hasBeenSeen(null)).toBe(false);
+    });
+});
+
+describe("a design that is out on someone's computer", () => {
+    const out = {
+        locality: "desktop" as const,
+        checkedOutName: "Priya",
+        checkedOutDevice: "Priya's MacBook",
+        projectPrefix: "p",
+    };
+
+    it("says who has it and where", () => {
+        expect(checkedOutLine(out)).toBe(
+            "Priya is editing this in Trendly Studio on Priya's MacBook."
+        );
+    });
+
+    it("still says something when the name or the device is missing", () => {
+        expect(checkedOutLine({ locality: "desktop" })).toContain("someone's computer");
+        expect(checkedOutLine({ locality: "desktop", checkedOutName: "Priya" })).toBe(
+            "Priya is editing this in Trendly Studio."
+        );
+    });
+
+    it("says nothing about a design that is not out", () => {
+        expect(checkedOutLine({ locality: "web", checkedOutName: "Priya" })).toBe("");
+        expect(isCheckedOut({})).toBe(false);
+        // Every design made before sync existed.
+        expect(isCheckedOut({ projectPrefix: "p" })).toBe(false);
+    });
+
+    it("outranks a stale render status", () => {
+        // Otherwise the screen reads "Ready" and offers a render of a film
+        // whose newest version is on a laptop.
+        const s = designStatus({ ...out, renderStatus: "done", renderUrl: "u" });
+        expect(s.text).toBe("On a computer");
+        expect(s.busy).toBe(false);
+        expect(s.bad).toBe(false);
+    });
+
+    it("outranks both money walls", () => {
+        // Buying tokens does not make a film on a laptop editable here, and
+        // being told about the wallet first means paying to clear the wrong
+        // wall.
+        expect(resolveDesignGate(null, "exhausted", out)).toBe("checked_out");
+        expect(resolveDesignGate("plan_locked", null, out)).toBe("checked_out");
+    });
+
+    it("leaves an ordinary design's gates exactly as they were", () => {
+        expect(resolveDesignGate(null, "exhausted", { locality: "web" })).toBe("tokens_exhausted");
+        expect(resolveDesignGate(null, null, { locality: "web" })).toBe(null);
+        expect(resolveDesignGate(null, "exhausted")).toBe("tokens_exhausted");
     });
 });

@@ -21,12 +21,15 @@ import {
     openingPanes,
     type StudioLayout,
 } from "@/components/designs/studio-panes";
+import { DesignCheckedOutBanner } from "@/components/designs/DesignCheckedOutBanner";
 import { loadLayout, saveLayout } from "@/components/designs/studio-panes-store";
 import { type Window as ClipWindow } from "@/components/designs/timeline-drag";
 import {
     designAspect,
     designStatus,
+    checkedOutLine,
     hasBeenSeen,
+    isCheckedOut,
     isAuthoring,
     isPreviewing,
     isRendering,
@@ -869,7 +872,7 @@ const DesignDetail = () => {
     }, []);
 
     const status = designStatus(design);
-    const effectiveGate = resolveDesignGate(gate, tokens.state);
+    const effectiveGate = resolveDesignGate(gate, tokens.state, design);
     const aspect = designAspect(design);
     const scenes = design?.scenes;
     const serverClips = design?.clips;
@@ -897,6 +900,33 @@ const DesignDetail = () => {
     );
 
     const seen = hasBeenSeen(design);
+
+    /*
+     * Someone has this design on their own computer.
+     *
+     * The backend refuses every edit from here while that is true, so the
+     * screen says so and stops offering the buttons rather than letting
+     * the user find out from a 409. Reading is untouched: the script, the
+     * stills and the thread are all still worth looking at.
+     */
+    const checkedOut = isCheckedOut(design);
+
+    const takeBack = useCallback(async () => {
+        if (!brandId || !designId) return;
+        try {
+            await HttpWrapper.fetch(
+                `/api/design/brands/${brandId}/designs/${designId}/checkin`,
+                { method: "POST", body: JSON.stringify({ force: true }) }
+            );
+            Toaster.success(
+                "Taken back",
+                "This design can be edited here again."
+            );
+            await load();
+        } catch {
+            Toaster.error("Could not take it back", "Try again in a moment.");
+        }
+    }, [brandId, designId, load]);
 
     // The scene under the playhead, unless the user picked one explicitly.
     const activeSceneId = selectedSceneId ?? sceneAt(scenes, positionMs)?.id ?? null;
@@ -1157,9 +1187,22 @@ const DesignDetail = () => {
     // say — so the line nearest the composer is the one about the film
     // itself, which in the ordinary case (nothing running, nothing failed) is
     // the only one there is.
+    /*
+     * Above both, because it outranks both.
+     *
+     * The other two strips are about work on THIS film; this one says the
+     * film is not here to work on. Read after them, a line about a failed
+     * preview would send someone to press Try again on a design that
+     * cannot take it.
+     */
+    const checkedOutStrip = !checkedOut ? null : (
+        <DesignCheckedOutBanner design={design} onTakeBack={takeBack} />
+    );
+
     const composerNotice =
-        !statusStrip && !checkStrip ? null : (
+        !statusStrip && !checkStrip && !checkedOutStrip ? null : (
             <>
+                {checkedOutStrip}
                 {statusStrip}
                 {checkStrip}
             </>
@@ -1199,6 +1242,17 @@ const DesignDetail = () => {
                       ]
             }
             placeholder={written ? "Ask for a change…" : "Describe the film you want…"}
+            /*
+               The thread stays readable — it is most of what someone comes
+               to this screen for — but a new turn would ask the backend for
+               an edit it refuses, so the composer goes rather than failing.
+            */
+            readOnly={checkedOut}
+            readOnlyNote={
+                checkedOut
+                    ? `${checkedOutLine(design)} It can be changed here once it is checked in.`
+                    : undefined
+            }
             focusItems={focusItems}
             onRemoveFocusItem={() => setSelection(null)}
             onBusyChange={onChatBusyChange}
@@ -1242,16 +1296,26 @@ const DesignDetail = () => {
         <Pressable
             key="render"
             onPress={render}
-            disabled={submitting || isRendering(design) || isPreviewing(design)}
+            disabled={submitting || isRendering(design) || isPreviewing(design) || checkedOut}
             style={({ pressed }) => [
                 styles.headerRender,
-                (pressed || submitting || isRendering(design) || isPreviewing(design)) &&
+                (pressed ||
+                    submitting ||
+                    isRendering(design) ||
+                    isPreviewing(design) ||
+                    checkedOut) &&
                     styles.headerRenderDim,
             ]}
             accessibilityRole="button"
         >
             <Text style={styles.headerRenderLabel}>
-                {isRendering(design) ? "Rendering…" : isPreviewing(design) ? "Preparing…" : "Render"}
+                {checkedOut
+                    ? "On a computer"
+                    : isRendering(design)
+                      ? "Rendering…"
+                      : isPreviewing(design)
+                        ? "Preparing…"
+                        : "Render"}
             </Text>
         </Pressable>
     );

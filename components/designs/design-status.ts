@@ -43,6 +43,42 @@ export interface DesignStatusFields {
     renderStatus?: DesignRenderStatus;
     renderError?: string;
     renderUrl?: string;
+    /**
+     * Where this design is being edited.
+     *
+     * "desktop" means someone pulled it onto their own computer in Trendly
+     * Studio. The document is still here and still worth reading, but the
+     * newest version of the film is on a laptop and the backend refuses
+     * every edit from here until it comes back — so this screen has to say
+     * so instead of letting someone type into a design that cannot take it.
+     *
+     * Absent on every design made before design sync existed, which reads
+     * as "web" and behaves exactly as it always has.
+     */
+    locality?: "web" | "desktop";
+    checkedOutName?: string;
+    checkedOutDevice?: string;
+    checkedOutAt?: number;
+}
+
+export const isCheckedOut = (d: DesignStatusFields | null | undefined): boolean =>
+    d?.locality === "desktop";
+
+/**
+ * Who has it, in a sentence someone's colleague would recognise.
+ *
+ * The device is the name its owner gave their own machine, which is the
+ * only part of this that means anything to the person reading it: "Priya"
+ * answers who to ask, "Priya's MacBook" answers where it is.
+ */
+export function checkedOutLine(d: DesignStatusFields | null | undefined): string {
+    if (!isCheckedOut(d)) return "";
+    const who = d?.checkedOutName?.trim();
+    const where = d?.checkedOutDevice?.trim();
+    if (who && where) return `${who} is editing this in Trendly Studio on ${where}.`;
+    if (who) return `${who} is editing this in Trendly Studio.`;
+    if (where) return `This is being edited in Trendly Studio on ${where}.`;
+    return "This is being edited in Trendly Studio on someone's computer.";
 }
 
 export const isAuthoring = (d: DesignStatusFields | null | undefined): boolean =>
@@ -86,6 +122,28 @@ export interface DesignStatus {
  */
 export function designStatus(d: DesignStatusFields | null | undefined): DesignStatus {
     if (!d) return { text: "", detail: "", busy: false, bad: false };
+
+    /*
+     * Checked out outranks everything, including a job in flight.
+     *
+     * Not a tie-break but a fact about the document: the backend refuses a
+     * checkout while anything is running, so a design on a laptop has no
+     * job to report. Showing "Not rendered" instead would be true and
+     * useless — it invites a render of a film whose newest version is not
+     * here.
+     *
+     * Not `bad`: nothing has gone wrong. Not `busy` either — a spinner
+     * would promise this clears itself, and it clears when a person
+     * decides it does.
+     */
+    if (isCheckedOut(d)) {
+        return {
+            text: "On a computer",
+            detail: checkedOutLine(d),
+            busy: false,
+            bad: false,
+        };
+    }
 
     if (isAuthoring(d)) {
         // A rewrite must not read as a slow first pass. The backend writes the
@@ -174,7 +232,7 @@ export function designAspect(d: DesignStatusFields | null | undefined): number {
     return width / height;
 }
 
-export type DesignGate = "tokens_exhausted" | "plan_locked" | null;
+export type DesignGate = "checked_out" | "tokens_exhausted" | "plan_locked" | null;
 
 /**
  * Which wall, if any, stands between the user and a render.
@@ -187,8 +245,19 @@ export type DesignGate = "tokens_exhausted" | "plan_locked" | null;
  */
 export function resolveDesignGate(
     backendReason: string | null | undefined,
-    tokenState: string | null | undefined
+    tokenState: string | null | undefined,
+    design?: DesignStatusFields | null
 ): DesignGate {
+    /*
+     * A design on someone's laptop outranks both of the money walls.
+     *
+     * They are answers to different questions — "can you afford this" and
+     * "is this yours to edit" — and buying more tokens does not make a
+     * film on a laptop editable here. Told about the wallet first, a user
+     * would pay to clear a wall that is not the one in their way.
+     */
+    if (isCheckedOut(design)) return "checked_out";
+    if (backendReason === "checked_out") return "checked_out";
     if (backendReason === "tokens_exhausted") return "tokens_exhausted";
     if (backendReason) return "plan_locked";
     if (tokenState === "exhausted") return "tokens_exhausted";
