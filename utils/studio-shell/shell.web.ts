@@ -1,7 +1,7 @@
 import { onAuthStateChanged, signInWithCustomToken } from "firebase/auth";
 import { AuthApp } from "@/shared-libs/utils/firebase/auth";
 import { IS_DEV } from "@/shared-libs/utils/environment";
-import { addressWithoutTicket, isShellRequest, ticketFromHash } from "./parse";
+import { addressWithoutTicket, isCrossingAck, isShellRequest, ticketFromHash } from "./parse";
 import type { StudioShell } from "./contract";
 
 /**
@@ -174,9 +174,53 @@ export function askStudioToOpen(page: string): void {
   post({ type: "open-page", id: page });
 }
 
-/** Ask the host to open a design in its native studio. */
-export function askStudioToOpenDesign(designId: string): void {
-  post({ type: "open-design", designId });
+/**
+ * How long to wait for the host to say it has the design.
+ *
+ * The host answers before it does any work, so in practice this is a few
+ * milliseconds. The budget is generous because the cost of waiting is a
+ * spinner on a card the user is already watching, while the cost of giving
+ * up too early is loading the web design editor underneath the native one.
+ */
+const CROSSING_ACK_MS = 1000;
+
+/**
+ * Ask the host to open a design in its native studio, and say whether it
+ * took it.
+ *
+ * True means stop here: the desktop window has switched to its own
+ * "opening…" screen and is fetching the design. False means carry on and
+ * navigate to this app's design screen, which is the right answer in a
+ * browser, on a phone, and in a desktop build older than this message.
+ *
+ * Why the acknowledgement exists at all. This app used to post the message
+ * AND navigate, because a lost message is a dead press — and the press had
+ * already created a design, so a dead press gets pressed again and leaves
+ * another one behind. The navigation made that safe, at the cost of loading
+ * the heaviest screen in the app, invisibly, in parallel with the checkout
+ * the user was actually waiting for; on a slow connection the two competed.
+ * Waiting for an answer keeps the safety and drops the waste.
+ */
+export function askStudioToOpenDesign(designId: string): Promise<boolean> {
+  if (!embedded || typeof window === "undefined") return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const done = (took: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(took);
+    };
+    const onMessage = (event: MessageEvent): void => {
+      if (event.source !== window) return;
+      if (!isCrossingAck(event.data, designId)) return;
+      done(true);
+    };
+    const timer = setTimeout(() => done(false), CROSSING_ACK_MS);
+    window.addEventListener("message", onMessage);
+    post({ type: "open-design", designId });
+  });
 }
 
 /*

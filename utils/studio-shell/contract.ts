@@ -18,6 +18,6 @@ export interface StudioShell {
   studioHandoff: Promise<void>;
   notifyStudioOnboarded(): void;
   askStudioToOpen(page: string): void;
-  askStudioToOpenDesign(designId: string): void;
+  askStudioToOpenDesign(designId: string): Promise<boolean>;
   onStudioNavigate(fn: (path: string) => void): () => void;
 }
