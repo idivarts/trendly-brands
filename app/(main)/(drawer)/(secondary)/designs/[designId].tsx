@@ -1,6 +1,7 @@
 import StudioBriefPanel from "@/components/designs/StudioBriefPanel";
 import AIChatPanel from "@/components/shared/AIChatPanel";
 import { AiContextChip } from "@/components/shared/AiContextChip";
+import { contextLabel } from "@/utils/ai-context/parse";
 import { useDesignAiContext } from "@/hooks/use-design-ai-context";
 import StudioSidePanel from "@/components/designs/StudioSidePanel";
 import type { DesignRevision } from "@/components/designs/revisions";
@@ -1240,11 +1241,10 @@ const DesignDetail = () => {
                 aiContext && aiContext.blocks.length > 0 ? (
                     <AiContextChip
                         blocks={aiContext.blocks}
-                        label={
-                            aiContext.contentId
-                                ? "Knows this film and the content it is for"
-                                : "Knows this film"
-                        }
+                        /* From the blocks, not from contentId: a
+                           hand-written label stopped being true the moment
+                           a third block (the brand kit) was added. */
+                        label={contextLabel(aiContext)}
                     />
                 ) : undefined
             }
