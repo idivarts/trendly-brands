@@ -65,5 +65,15 @@ const _contract: StudioShell = {
   notifyStudioOnboarded,
   askStudioToOpen,
   askStudioToOpenDesign,
+  onStudioNavigate,
 };
 void _contract;
+
+/**
+ * Never fires off the web: there is no host window to ask.
+ *
+ * Present so callers compile and so the unsubscribe they store is real.
+ */
+export function onStudioNavigate(_fn: (path: string) => void): () => void {
+  return () => {};
+}

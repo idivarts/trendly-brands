@@ -179,9 +179,59 @@ export function askStudioToOpenDesign(designId: string): void {
   post({ type: "open-design", designId });
 }
 
-// Announce ourselves, so a host that cares can tell a page that speaks the
-// channel from one that does not.
-post({ type: "ready", version: 1 });
+/*
+ * Moving between the host's rows WITHOUT reloading this app.
+ *
+ * A full document load per row means a fresh bundle parse, a fresh Firebase
+ * boot and a fresh hand-off every time somebody clicks Inbox — seconds of
+ * spinner for a screen that is already in memory one route away. The host
+ * asks us to move instead, and we move the router.
+ *
+ * The host needs no acknowledgement protocol for this: `router.replace` is a
+ * `pushState`, which fires `did-navigate-in-page` in its view. If nothing
+ * happens it falls back to loading the page properly, which is also what an
+ * older build of this app gets, since it simply has no listener here.
+ */
+type NavigateListener = (path: string) => void;
+const navigateListeners = new Set<NavigateListener>();
+
+if (embedded && typeof window !== "undefined") {
+  window.addEventListener("message", (event: MessageEvent) => {
+    // Only our own window: the host's preload re-posts into this page, so
+    // anything from a frame or another origin is not the host.
+    if (event.source !== window) return;
+    const data = event.data as { tag?: unknown; type?: unknown; path?: unknown };
+    if (data?.tag !== "trendly-studio" || data.type !== "navigate") return;
+    if (typeof data.path !== "string" || !data.path.startsWith("/")) return;
+    for (const listener of navigateListeners) listener(data.path);
+  });
+}
+
+/** Run `fn` when the host asks this app to show one of its rows. */
+export function onStudioNavigate(fn: NavigateListener): () => void {
+  navigateListeners.add(fn);
+  return () => {
+    navigateListeners.delete(fn);
+  };
+}
+
+/*
+ * Announce ourselves once the hand-off has settled, and say whether it left
+ * us signed in.
+ *
+ * The host uses that to decide whether moving in place is safe: a page that
+ * is signed out needs a fresh ticket, which only a real load can carry, so
+ * telling it to change route would just move it between sign-in screens. A
+ * build of this app that sends no flag is treated as unknown, and the host
+ * loads properly — which is what it did before any of this.
+ */
+void studioHandoff.finally(() => {
+  post({
+    type: "ready",
+    version: 1,
+    signedIn: typeof window === "undefined" ? false : Boolean(AuthApp.currentUser),
+  });
+});
 
 // Both halves must present the same surface; see contract.ts for why the
 // compiler cannot tell on its own.
@@ -192,5 +242,6 @@ const _contract: StudioShell = {
   notifyStudioOnboarded,
   askStudioToOpen,
   askStudioToOpenDesign,
+  onStudioNavigate,
 };
 void _contract;

@@ -19,4 +19,5 @@ export interface StudioShell {
   notifyStudioOnboarded(): void;
   askStudioToOpen(page: string): void;
   askStudioToOpenDesign(designId: string): void;
+  onStudioNavigate(fn: (path: string) => void): () => void;
 }
