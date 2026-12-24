@@ -7,6 +7,7 @@ import { track } from "@/shared-libs/utils/analytics";
 import { getStoredAttribution, hasAttribution } from "@/utils/attribution";
 import { expectedAuthErrorMessage } from "@/utils/auth-errors";
 import { AuthApp } from "@/shared-libs/utils/firebase/auth";
+import { isStudioShell, studioHandoff } from "@/utils/studio-shell/shell";
 import { FirestoreDB } from "@/shared-libs/utils/firebase/firestore";
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import { PersistentStorage } from "@/shared-libs/utils/persistent-storage";
@@ -132,6 +133,34 @@ export const AuthContextProvider: React.FC<PropsWithChildren> = ({
     useEffect(() => {
         return fetchManager();
     }, [session]);
+
+    /*
+     * Adopt the session the Trendly Studio window handed over.
+     *
+     * `session` here is not Firebase auth state — it is a stored manager uid
+     * that only this file's own sign-in paths write. The desktop hand-off
+     * signs Firebase in and stops, so without this the window ends up holding
+     * a valid Firebase user, a 200 from redeem and a `managers/<uid>` it can
+     * read, and still renders Sign in / Sign up: every piece in place and the
+     * one that says "signed in" never written.
+     *
+     * Gated on `isStudioShell()`, which is false off the web and false in an
+     * ordinary browser, so no other surface can pick a session up from a
+     * Firebase user it did not sign in itself.
+     */
+    useEffect(() => {
+        if (!isStudioShell()) return;
+        let dropped = false;
+        void studioHandoff.then(() => {
+            const uid = AuthApp.currentUser?.uid;
+            if (!dropped && uid) setSession(uid);
+        });
+        return () => {
+            dropped = true;
+        };
+        // Once, on mount: the hand-off happens at most once per page load.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     useEffect(() => {
         AuthApp.authStateReady().then(() => {
