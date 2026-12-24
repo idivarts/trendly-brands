@@ -1,6 +1,7 @@
 import type { ContentOrigin } from "@/shared-constants/analytics-events";
 import { track } from "@/shared-libs/utils/analytics";
 import { goToConnectedAccounts } from "@/utils/social-navigation";
+import { askStudioToOpenDesign, isStudioShell } from "@/utils/studio-shell/shell";
 import { CONTENT_TYPE_LABELS, ContentType } from "@/components/content-calendar/types";
 import ContentCommentsPanel from "@/components/contents/ContentCommentsPanel";
 import ContentActionsMenu from "@/components/contents/detail/ContentActionsMenu";
@@ -624,6 +625,20 @@ const CreateContentScreen = () => {
                 // dead press gets pressed again and every press can leave
                 // another design behind.
                 Toaster.error("Couldn't open Design Studio", "Please try again.");
+                return;
+            }
+            /*
+             * Inside the Trendly Studio desktop window the design opens in the
+             * native studio instead, which is a better editor and the whole
+             * reason that window exists.
+             *
+             * The host also watches where this view navigates, so the crossing
+             * works whether or not this line is here — asking directly just
+             * saves rendering the web design screen for the moment before it
+             * is replaced. Always false in the native bundle.
+             */
+            if (isStudioShell()) {
+                askStudioToOpenDesign(id);
                 return;
             }
             // The object form is the typed API, but expo-router's route union

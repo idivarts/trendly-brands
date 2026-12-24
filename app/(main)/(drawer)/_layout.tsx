@@ -10,6 +10,7 @@ import OTAUpdateGate from "@/contexts/ota-update-gate";
 import { useBreakpoints } from "@/hooks";
 import { BrandProtectedScreen } from "@/layouts/protected";
 import CustomDrawerWrapper from "@/shared-uis/components/CustomDrawer";
+import { isStudioShell } from "@/utils/studio-shell/shell";
 import { Stack } from "expo-router";
 import React from "react";
 
@@ -21,6 +22,30 @@ const SUB_DRAWER_WIDTH = 248;
 const DrawerLayoutInner = () => {
     const { xl, width: screenWidth } = useBreakpoints();
     const { isCollapsed, subDrawerOpen } = useSidebarCollapsed();
+    /*
+     * Inside the Trendly Studio desktop window the host draws the navigation.
+     *
+     * Two sidebars, one inside the other, with the inner one listing screens
+     * the outer one already lists. So the drawer is left out entirely and the
+     * screen fills the view the host gave it — the protected gate, the locked
+     * banner and the restore modal all stay, because they are the screen's
+     * own behaviour rather than chrome.
+     *
+     * Always false in the native bundle: `isStudioShell` is resolved per
+     * platform and the phone build gets the half that returns false, so this
+     * branch is not reachable there and contains no DOM code.
+     */
+    const bare = isStudioShell();
+
+    if (bare) {
+        return (
+            <BrandProtectedScreen>
+                <AccountLockedBanner />
+                <RestoreConflictModal />
+                <Stack screenOptions={{ headerShown: false }} />
+            </BrandProtectedScreen>
+        );
+    }
 
     const drawerWidth = xl
         ? isCollapsed

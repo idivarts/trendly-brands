@@ -1,0 +1,165 @@
+import { signInWithCustomToken } from "firebase/auth";
+import { AuthApp } from "@/shared-libs/utils/firebase/auth";
+import { IS_DEV } from "@/shared-libs/utils/environment";
+import { addressWithoutTicket, isShellRequest, ticketFromHash } from "./parse";
+import type { StudioShell } from "./contract";
+
+/**
+ * Trendly Studio shell integration — the web half.
+ *
+ * The desktop app loads some of these screens in a view inside its own window.
+ * Three things follow from that, and all three are here because none of them
+ * can exist in the native bundle.
+ */
+
+/** Same host as the shared HTTP wrapper picks. Redeem runs before auth, so it
+ *  cannot go through that wrapper, which attaches a token we do not have yet. */
+const API_BASE = `https://be.trendly.now${IS_DEV ? "/dev" : ""}`;
+
+/*
+ * Captured and stripped SYNCHRONOUSLY, at module load, before anything else in
+ * the app runs.
+ *
+ * This is the whole security property, not a tidy-up. A ticket left in the
+ * address is read by every analytics surface this app boots — PostHog's
+ * autocapture and `$exception` both attach the current URL, and the marketing
+ * pixels mount first of all — which would put a live credential in a
+ * third-party store for as long as it has left to live. Stripping it here, in
+ * module initialisation, means it is gone before the first of those exists.
+ *
+ * The redeem itself is asynchronous and happens afterwards. By then the
+ * address is already clean.
+ */
+const captured: string | null = (() => {
+  if (typeof window === "undefined") return null;
+  const value = ticketFromHash(window.location.hash);
+  if (value === null) return null;
+  try {
+    window.history.replaceState(
+      null,
+      "",
+      addressWithoutTicket(window.location.pathname, window.location.search),
+    );
+  } catch {
+    /* An address we cannot rewrite is still one we will not use again. */
+  }
+  return value;
+})();
+
+/*
+ * Latched at module load, deliberately.
+ *
+ * The marker arrives as `?shell=studio`, and this app navigates client-side —
+ * the query is gone after the first route change, which would make the chrome
+ * reappear mid-session. The window is the shell for as long as the page lives,
+ * so the answer is decided once.
+ *
+ * Both halves are required. The query parameter alone is something anybody can
+ * type, and hiding an account's own navigation on a link someone sent them is
+ * exactly the shape of a trick worth refusing; the user agent alone would catch
+ * a design opened in the desktop's browser window.
+ */
+const embedded: boolean = (() => {
+  if (typeof window === "undefined") return false;
+  return isShellRequest(window.location.search, window.navigator.userAgent);
+})();
+
+let pending: boolean = captured !== null;
+
+/** Is this page running inside the Trendly Studio desktop window? */
+export function isStudioShell(): boolean {
+  return embedded;
+}
+
+/**
+ * Is a session hand-off still in flight?
+ *
+ * Routing waits on this. Without it the router sees no session for the quarter
+ * of a second the redeem takes and bounces to the sign-in screen, which then
+ * has to bounce back — losing the screen the desktop actually asked for.
+ */
+export function studioHandoffPending(): boolean {
+  return pending;
+}
+
+/**
+ * Trade the ticket for this page's own session.
+ *
+ * Started once, from module load, so that `studioHandoffPending()` is already
+ * true for the very first render. Resolves either way: a failure leaves the
+ * page signed out, which the sign-in screen then handles as it always has.
+ */
+export const studioHandoff: Promise<void> = (async () => {
+  if (captured === null) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/v2/web-session/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ticket: captured }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      custom_token?: string;
+      error?: string;
+    };
+    if (!res.ok || typeof body.custom_token !== "string") {
+      console.warn("[studio] hand-off refused:", body.error ?? res.status);
+      return;
+    }
+    await signInWithCustomToken(AuthApp, body.custom_token);
+  } catch (err) {
+    console.warn("[studio] hand-off failed", err);
+  } finally {
+    pending = false;
+  }
+})();
+
+/*
+ * Talking back to the host.
+ *
+ * `postMessage` to our own window, which the host's preload is listening on.
+ * Guarded by `embedded` so that nothing is posted when no host is there —
+ * a page posting to itself is harmless, but a message with no listener is a
+ * confusing thing to find in a console.
+ *
+ * Every one of these is an optimisation. The host also watches what the view
+ * navigates to, so a design link works whether or not this app says a word.
+ */
+function post(message: Record<string, unknown>): void {
+  if (!embedded || typeof window === "undefined") return;
+  try {
+    window.postMessage({ tag: "trendly-studio", ...message }, window.location.origin);
+  } catch {
+    /* Nothing here is load-bearing. */
+  }
+}
+
+/** Tell the host that a brand now exists, so it can re-read the brand list. */
+export function notifyStudioOnboarded(): void {
+  post({ type: "onboarded" });
+}
+
+/** Ask the host to open one of its own screens. */
+export function askStudioToOpen(page: string): void {
+  post({ type: "open-page", id: page });
+}
+
+/** Ask the host to open a design in its native studio. */
+export function askStudioToOpenDesign(designId: string): void {
+  post({ type: "open-design", designId });
+}
+
+// Announce ourselves, so a host that cares can tell a page that speaks the
+// channel from one that does not.
+post({ type: "ready", version: 1 });
+
+// Both halves must present the same surface; see contract.ts for why the
+// compiler cannot tell on its own.
+const _contract: StudioShell = {
+  isStudioShell,
+  studioHandoffPending,
+  studioHandoff,
+  notifyStudioOnboarded,
+  askStudioToOpen,
+  askStudioToOpenDesign,
+};
+void _contract;
