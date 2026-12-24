@@ -84,32 +84,6 @@ export function fitPanes(
 }
 
 /**
- * The layout a film that does not exist yet opens with.
- *
- * ── Why an empty film gets a different shape ─────────────────────────────
- * There is nothing to look at and nothing to lay out. The only thing a
- * person can do is say what they want, so the thing they say it in gets
- * the room: about half the width, with the timeline folded away because
- * it has no rows to draw. The stage keeps its floor — an empty player is
- * still the promise of where the film will appear.
- *
- * It is a PRESENTATION, not a stored preference. Nothing here is written
- * to storage, and the moment the first scene lands the studio returns to
- * the layout the person actually chose.
- */
-export function openingPanes(windowWidth: number, right: number): { left: number; right: number } {
-    const wanted = Math.max(RIGHT_MIN, right);
-    const half = Math.round(windowWidth / 2);
-    // ⚠️ Through fitPanes, not just clamped against the inspector's
-    // current width. On a narrow screen that width is itself above its
-    // floor, so clamping the prompt against it leaves the stage below
-    // its own — at 700px it came out at 130px, a third of what the film
-    // needs. fitPanes is where "both panels give ground to the stage"
-    // already lives; this asks it the same question.
-    return fitPanes(half, wanted, windowWidth);
-}
-
-/**
  * Where the studio's layout is remembered.
  *
  * Per viewer and per device, which is right: a panel width is about the

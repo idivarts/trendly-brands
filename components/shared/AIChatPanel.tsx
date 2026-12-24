@@ -1228,6 +1228,23 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
                                 </Text>
                             )}
                         </View>
+                        {/* ── Why the floating header needs a spacer ──────
+                            Docked, the title block is `flex: 1` and pushes
+                            the trailing icons to the right edge on its own.
+                            Floating, the same block becomes a PILL that has
+                            to hug its words — a full-width bar over the
+                            thread would be a title with a long transparent
+                            tail, not a label. Turning the growth off is what
+                            makes it hug, and it also leaves nothing pushing:
+                            the icons collapsed against the title, floating
+                            in the middle of the panel with empty space to
+                            their right.
+
+                            So the push moves here, where it costs the pill
+                            nothing. Floating only — docked, a second
+                            flexible child would fight the title block for
+                            the same space. */}
+                        {headerFloats && <View style={styles.panelHeaderPush} pointerEvents="none" />}
                         {effectiveViewMode === "chat" ? (
                             <>
                                 {canExpand && (
@@ -1652,6 +1669,10 @@ function useStyles(
                 // buttons stay centred against both rather than against the
                 // title alone.
                 panelHeaderText: { flex: 1, minWidth: 0 },
+                // Shrinks to nothing before the pill or the icons give up a
+                // pixel: on a narrow panel the title and three icons are the
+                // content, and the gap between them is not.
+                panelHeaderPush: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
                 panelHeaderLabel: {
                     fontSize: fs(13),
                     lineHeight: lh(17),

@@ -5,7 +5,6 @@ import {
     STAGE_MIN,
     clampPaneWidth,
     fitPanes,
-    openingPanes,
     parseLayout,
 } from "../studio-panes";
 
@@ -93,34 +92,5 @@ describe("parseLayout", () => {
 
     it("keeps a hidden timeline hidden", () => {
         expect(parseLayout('{"timeline":false}').timeline).toBe(false);
-    });
-});
-
-describe("openingPanes", () => {
-    /**
-     * An empty film has nothing to look at, so the one thing a person can
-     * do — say what they want — gets the room.
-     */
-    it("gives the prompt about half the width on a roomy screen", () => {
-        const { left } = openingPanes(1800, 290);
-        expect(left).toBeGreaterThanOrEqual(800);
-        expect(left).toBeLessThanOrEqual(900);
-    });
-
-    /** The stage keeps its floor: an empty player is still the promise. */
-    it("never squeezes the stage out, however narrow", () => {
-        for (const w of [700, 900, 1024, 1280, 1800, 2560]) {
-            const { left, right } = openingPanes(w, 290);
-            expect(left).toBeGreaterThanOrEqual(LEFT_MIN);
-            expect(right).toBeGreaterThanOrEqual(RIGHT_MIN);
-            expect(w - left - right).toBeGreaterThanOrEqual(
-                Math.min(STAGE_MIN, w - LEFT_MIN - RIGHT_MIN)
-            );
-        }
-    });
-
-    it("keeps the inspector at whatever width it was given", () => {
-        expect(openingPanes(1800, 340).right).toBe(340);
-        expect(openingPanes(1800, 10).right).toBe(RIGHT_MIN);
     });
 });
