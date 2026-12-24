@@ -7,6 +7,7 @@ import {
 import { Console } from "@/shared-libs/utils/console";
 import { FirestoreDB } from "@/shared-libs/utils/firebase/firestore";
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
+import { notifyStudioOnboarded } from "@/utils/studio-shell/shell";
 import { PersistentStorage } from "@/shared-libs/utils/persistent-storage";
 import { useMyNavigation } from "@/shared-libs/utils/router";
 import {
@@ -640,7 +641,18 @@ export const BrandContextProvider: React.FC<
                 return null;
             }
             const data = await res.json();
-            return data?.brandId ?? null;
+            const brandId: string | null = data?.brandId ?? null;
+            /*
+             * The Trendly Studio window caches the brand list in its own
+             * process, and onboarding runs in here rather than there — so
+             * without a word it would still be showing "no brands" after the
+             * brand it was waiting for had been created.
+             *
+             * Does nothing in the native bundle and nothing in a browser: it
+             * only posts when a host is listening.
+             */
+            if (brandId) notifyStudioOnboarded();
+            return brandId;
         } catch (e) {
             Console.log("Brand create API errored", e);
             return null;

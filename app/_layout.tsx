@@ -14,7 +14,7 @@ import {
     useSegments
 } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
@@ -45,6 +45,7 @@ import {
     usePendingDeepLink,
 } from "@/utils/deep-link-intent";
 import { resetAndNavigate } from "@/utils/router";
+import { studioHandoff, studioHandoffPending } from "@/utils/studio-shell/shell";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { Provider } from "react-native-paper";
 import Toast from "react-native-toast-message";
@@ -114,6 +115,21 @@ const RootLayoutStack = () => {
     const { isLoading, session, manager } = useAuthContext();
     const { themeOverride, setThemeOverride } = useThemeOverride();
     const pendingDeepLink = usePendingDeepLink();
+    /*
+     * Whether the desktop hand-off has finished, so the gate below can decide.
+     *
+     * The gate holds while a hand-off is in flight, and a REFUSED ticket would
+     * otherwise hold it forever: `session` never changes, so the effect never
+     * re-runs, and the window sits on the requested screen with no session and
+     * no sign-in prompt — silence, which is the worst of the three outcomes.
+     * Starts settled in the native bundle, where the promise is already
+     * resolved and this costs one comparison.
+     */
+    const [handoffSettled, setHandoffSettled] = useState(!studioHandoffPending());
+    useEffect(() => {
+        if (handoffSettled) return;
+        void studioHandoff.finally(() => setHandoffSettled(true));
+    }, [handoffSettled]);
 
     const appTheme = themeOverride ?? manager?.settings?.theme ?? colorScheme;
     const navigationTheme = appTheme === "dark" ? DarkTheme : DefaultTheme;
@@ -130,6 +146,14 @@ const RootLayoutStack = () => {
         const inOnboardingGroup = segments[1] === "(onboarding)";
 
         if (isLoading) return;
+
+        // A session hand-off from the Trendly Studio desktop window is still in
+        // flight. There is no session yet and there is about to be one, so
+        // deciding now would send the window to the sign-in screen a moment
+        // before the sign-in completes — and the bounce back would land on the
+        // default page rather than the screen the desktop asked for. Always
+        // false in the native bundle, which has no such flow.
+        if (studioHandoffPending()) return;
 
         if (!session) {
             // A public destination (a shared strategy / calendar / content link)
@@ -171,7 +195,7 @@ const RootLayoutStack = () => {
             resetAndNavigate(DEFAULT_MEMBER_LANDING_PAGE);
         }
         // Redirect to respective screen
-    }, [session, isLoading, pathname, pendingDeepLink]);
+    }, [session, isLoading, pathname, pendingDeepLink, handoffSettled]);
 
     return (
         <ThemeProvider value={navigationTheme}>
