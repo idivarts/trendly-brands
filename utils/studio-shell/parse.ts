@@ -61,3 +61,20 @@ export function isShellRequest(search: string, userAgent: string): boolean {
 export function addressWithoutTicket(pathname: string, search: string): string {
   return `${pathname}${search}`;
 }
+
+/**
+ * Is this posted message the host saying it has taken a design?
+ *
+ * The host answers an `open-design` with a `crossing` carrying the same id,
+ * which is how this app knows it may skip navigating to its own design
+ * screen. Three checks, and the third is the one worth having a test for:
+ * two presses can be in flight at once, and an acknowledgement for the
+ * other design is not permission to stop here — stopping on it would leave
+ * the second press dead, and a dead press gets pressed again, and every
+ * press of that card can create another design.
+ */
+export function isCrossingAck(data: unknown, designId: string): boolean {
+  if (typeof data !== "object" || data === null) return false;
+  const m = data as Record<string, unknown>;
+  return m["tag"] === "trendly-studio" && m["type"] === "crossing" && m["designId"] === designId;
+}

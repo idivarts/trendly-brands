@@ -51,9 +51,15 @@ export function askStudioToOpen(_page: string): void {
   /* no host to ask */
 }
 
-/** Ask the host to open a design in its native studio. */
-export function askStudioToOpenDesign(_designId: string): void {
-  /* no host to ask */
+/**
+ * Ask the host to open a design in its native studio.
+ *
+ * False here, always and immediately: there is no host, so the caller
+ * navigates to this app's own design screen — which on a phone is the only
+ * design screen there is.
+ */
+export function askStudioToOpenDesign(_designId: string): Promise<boolean> {
+  return Promise.resolve(false);
 }
 
 // Both halves must present the same surface; see contract.ts for why the

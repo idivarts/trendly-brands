@@ -1,5 +1,6 @@
 import {
   addressWithoutTicket,
+  isCrossingAck,
   isShellRequest,
   ticketFromHash,
 } from "@/utils/studio-shell/parse";
@@ -72,5 +73,36 @@ describe("addressWithoutTicket", () => {
 
   it("copes with no query at all", () => {
     expect(addressWithoutTicket("/billing", "")).toBe("/billing");
+  });
+});
+
+describe("isCrossingAck", () => {
+  it("accepts the host's answer for the design that was asked about", () => {
+    expect(isCrossingAck({ tag: "trendly-studio", type: "crossing", designId: "ABC" }, "ABC")).toBe(
+      true,
+    );
+  });
+
+  /*
+   * The check that matters. Two presses can be in flight, and stopping on
+   * the wrong design's acknowledgement leaves the second press dead — and
+   * a dead press of that card gets pressed again, and every press can
+   * create another design.
+   */
+  it("refuses an answer about a different design", () => {
+    expect(isCrossingAck({ tag: "trendly-studio", type: "crossing", designId: "XYZ" }, "ABC")).toBe(
+      false,
+    );
+  });
+
+  it("refuses anything that is not ours, or not this verb", () => {
+    expect(isCrossingAck({ tag: "someone-else", type: "crossing", designId: "ABC" }, "ABC")).toBe(
+      false,
+    );
+    expect(isCrossingAck({ tag: "trendly-studio", type: "navigate", path: "/x" }, "ABC")).toBe(
+      false,
+    );
+    expect(isCrossingAck(null, "ABC")).toBe(false);
+    expect(isCrossingAck("crossing", "ABC")).toBe(false);
   });
 });
