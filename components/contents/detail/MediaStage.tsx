@@ -29,6 +29,7 @@ import { useAWSContext } from "@/shared-libs/contexts/aws-context.provider";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import DesignFilmFrame from "@/components/designs/DesignFilmFrame";
+import { filmToShow } from "@/components/contents/detail/design-v3";
 import { pickMedia, pickMediaMulti, PickedAsset } from "@/shared-libs/utils/media-picker";
 import AssetPreviewModal from "@/shared-uis/components/carousel/asset-preview-modal";
 import Colors from "@/shared-uis/constants/Colors";
@@ -566,6 +567,9 @@ const MediaStage: React.FC<MediaStageProps> = ({
         // The design's own canvas when it has one, because a film authored at
         // 16:9 inside a 9:16 box is letterboxed twice. Falls back to the
         // content type's ratio, which is what the design was created at.
+        // Which of the two stand-ins for the film to draw, and why one
+        // beats the other: components/contents/detail/design-v3.ts.
+        const show = filmToShow(ref);
         const aspect =
             ref.width && ref.height ? ref.width / ref.height : previewAspect(contentType);
         const w = Math.max(Math.min(stageWidth || MAX_PREVIEW_H * aspect, MAX_PREVIEW_H * aspect), 0);
@@ -598,9 +602,25 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
         return (
             <>
-                {ref.previewUrl && w > 0 && h > 0 ? (
+                {show.kind === "render" && w > 0 && h > 0 ? (
+                    /* The RENDER wins over the player when there is one.
+                       Both show the film, but only the render is the file
+                       that publishes — so showing it is also the honest
+                       answer to "is this post ready to go out?". It plays
+                       with its own controls, like any other video on a
+                       post, because that is what it now is. */
+                    <View style={[styles.v3Render, { width: w, height: h }]}>
+                        <VideoSurface
+                            source={{ uri: show.url }}
+                            style={styles.fill}
+                            resizeMode={ResizeMode.CONTAIN}
+                            shouldPlay={false}
+                            useNativeControls
+                        />
+                    </View>
+                ) : show.kind === "player" && w > 0 && h > 0 ? (
                     <DesignFilmFrame
-                        previewUrl={ref.previewUrl}
+                        previewUrl={show.url}
                         width={w}
                         height={h}
                         label="This post's film"
@@ -616,7 +636,7 @@ const MediaStage: React.FC<MediaStageProps> = ({
                 )}
                 {!readOnly ? (
                     <View style={styles.laneActionRow}>
-                        {openBtn(ref.previewUrl ? "Edit in Design Studio" : "Open Design Studio")}
+                        {openBtn(show.kind === "nothing" ? "Open Design Studio" : "Edit in Design Studio")}
                         {/* Unlinking, not deleting. The film keeps existing in
                             Design Studio — a design outlives the post it was
                             made for, which is the whole point of v3's schema
@@ -964,7 +984,12 @@ function useStyles(colors: ReturnType<typeof Colors>) {
             width: "100%",
             height: "100%",
         },
-        mediaFallback: {
+        v3Render: {
+        borderRadius: 12,
+        overflow: "hidden",
+        backgroundColor: "#000",
+    },
+    mediaFallback: {
             flex: 1,
             width: "100%",
             alignItems: "center",

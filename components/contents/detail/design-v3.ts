@@ -88,3 +88,39 @@ export function newDesignBody(contentType: ContentType, contentId: string, conte
         fps: 30,
     };
 }
+
+/**
+ * What a post should SHOW for its film, given what the design has produced.
+ *
+ * Two things can stand in for the film and they are not equal:
+ *
+ *   render  — the exported MP4. The file that actually publishes.
+ *   player  — the live player page, which exists as soon as the film is
+ *             written and costs nothing.
+ *
+ * The render wins. Both show the same film, but only one of them is the
+ * thing that goes out, so showing it is also the honest answer to "is this
+ * post ready?" — and a post that plays its player while its render sits
+ * unmentioned reads as unfinished when it is not.
+ *
+ * A post can be in the third state for a long time and that is normal, not
+ * an error: a design is created empty the moment someone presses "Design
+ * with AI", and stays empty until the chat has written it something.
+ */
+export type FilmToShow =
+    | { kind: "render"; url: string }
+    | { kind: "player"; url: string }
+    | { kind: "nothing" };
+
+export function filmToShow(ref: {
+    renderUrl?: string;
+    previewUrl?: string;
+} | null | undefined): FilmToShow {
+    // The URL comes back WITH the choice, rather than the caller re-reading
+    // the field it just asked about. Two reads is how a component ends up
+    // deciding on one thing and drawing another, and TypeScript cannot see
+    // the second read is safe from the first one's answer.
+    if (ref?.renderUrl) return { kind: "render", url: ref.renderUrl };
+    if (ref?.previewUrl) return { kind: "player", url: ref.previewUrl };
+    return { kind: "nothing" };
+}
