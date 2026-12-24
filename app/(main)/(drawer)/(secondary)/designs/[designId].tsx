@@ -1,5 +1,7 @@
 import StudioBriefPanel from "@/components/designs/StudioBriefPanel";
 import AIChatPanel from "@/components/shared/AIChatPanel";
+import { AiContextChip } from "@/components/shared/AiContextChip";
+import { useDesignAiContext } from "@/hooks/use-design-ai-context";
 import StudioSidePanel from "@/components/designs/StudioSidePanel";
 import type { DesignRevision } from "@/components/designs/revisions";
 import type { ElementEdit } from "@/components/designs/inspector-edit";
@@ -154,7 +156,17 @@ const DesignDetail = () => {
     const styles = useStyles(colors);
     const { selectedBrand } = useBrandContext();
     const brandId = selectedBrand?.id;
+
+    /*
+     * What the studio chat is told about this film and the post it is for.
+     *
+     * Read from the backend rather than assembled from `design` below, which
+     * this screen already holds: the panel's whole value is that it shows
+     * what the MODEL got, and a copy built here would quietly diverge the
+     * first time the system prompt changed. See use-design-ai-context.ts.
+     */
     const { designId } = useLocalSearchParams<{ designId: string }>();
+    const { context: aiContext } = useDesignAiContext(brandId, designId);
 
     const { tokens } = useEntitlements();
 
@@ -1218,6 +1230,26 @@ const DesignDetail = () => {
             contextId={designId}
             title="Design Studio"
             isCompact
+            /*
+             * Says the brief is already in the conversation, and opens it.
+             *
+             * Named by the content when there is one, because "Context
+             * attached" beside a film made for a specific post does not
+             * answer the question the user actually has — which is whether
+             * it knows about THAT post.
+             */
+            contextChip={
+                aiContext && aiContext.blocks.length > 0 ? (
+                    <AiContextChip
+                        blocks={aiContext.blocks}
+                        label={
+                            aiContext.contentId
+                                ? "Knows this film and the content it is for"
+                                : "Knows this film"
+                        }
+                    />
+                ) : undefined
+            }
             // ── The opening line depends on whether there IS a film ──────
             // "What should change?" in front of an empty canvas is a
             // question about nothing, and "Tighten the hook" is a chip that

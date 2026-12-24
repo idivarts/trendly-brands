@@ -29,7 +29,7 @@ import {
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useTheme } from "@react-navigation/native";
 import { router } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
     ActivityIndicator,
     FlatList,
@@ -117,6 +117,17 @@ interface AIChatPanelProps {
      *   Playground.
      */
     layout?: "panel" | "split";
+
+    /**
+     * An ambient note about what the assistant already knows, drawn directly
+     * above the composer — where the attachment chips are, because it is the
+     * same kind of thing: something riding along with every message.
+     *
+     * A node rather than data, so the panel needs no idea what a design or a
+     * content is. The design studio passes an AiContextChip; nothing else
+     * passes anything, and nothing is drawn.
+     */
+    contextChip?: ReactNode;
 
     /** Header label. Defaults to "AI Content Expert". */
     title?: string;
@@ -330,6 +341,7 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
     contextId,
     scope = "module",
     layout = "panel",
+    contextChip,
     title = "AI Content Expert",
     heroTitle,
     heroSuggestions,
@@ -937,6 +949,15 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({
             <View style={splitMode ? styles.centered : undefined}>
                 <TokenMeterNotice tokens={tokens} />
             </View>
+
+            {/*
+                Above the pending attachments, not below: this one is standing
+                context and they are this message's, so reading downward goes
+                from what is always there to what was just added.
+            */}
+            {!!contextChip && (
+                <View style={splitMode ? styles.centered : undefined}>{contextChip}</View>
+            )}
 
             {/* Pending image attachments — chips with upload spinner + remove */}
             {pendingImages.length > 0 && (
