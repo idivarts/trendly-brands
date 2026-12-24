@@ -45,7 +45,7 @@ import {
     usePendingDeepLink,
 } from "@/utils/deep-link-intent";
 import { resetAndNavigate } from "@/utils/router";
-import { studioHandoff, studioHandoffPending } from "@/utils/studio-shell/shell";
+import { onStudioNavigate, studioHandoff, studioHandoffPending } from "@/utils/studio-shell/shell";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { Provider } from "react-native-paper";
 import Toast from "react-native-toast-message";
@@ -125,6 +125,23 @@ const RootLayoutStack = () => {
      * Starts settled in the native bundle, where the promise is already
      * resolved and this costs one comparison.
      */
+    /*
+     * The Studio window moving between its own rows.
+     *
+     * `router.replace`, not a reload: the app is already booted and the
+     * screen is one route away, so loading the whole document again — bundle,
+     * Firebase, hand-off and all — is seconds of spinner for nothing. Replace
+     * rather than push, because the window's sidebar is the history; a stack
+     * growing behind it would have Back mean something the person never did.
+     *
+     * Off the web this is a no-op subscription, so nothing changes on a phone.
+     */
+    useEffect(() => {
+        return onStudioNavigate((path) => {
+            router.replace(path as Href);
+        });
+    }, [router]);
+
     const [handoffSettled, setHandoffSettled] = useState(!studioHandoffPending());
     useEffect(() => {
         if (handoffSettled) return;
