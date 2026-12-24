@@ -1,4 +1,4 @@
-import { signInWithCustomToken } from "firebase/auth";
+import { onAuthStateChanged, signInWithCustomToken } from "firebase/auth";
 import { AuthApp } from "@/shared-libs/utils/firebase/auth";
 import { IS_DEV } from "@/shared-libs/utils/environment";
 import { addressWithoutTicket, isShellRequest, ticketFromHash } from "./parse";
@@ -106,6 +106,37 @@ export const studioHandoff: Promise<void> = (async () => {
       return;
     }
     await signInWithCustomToken(AuthApp, body.custom_token);
+
+    /*
+     * Wait for the auth state to actually LAND, not just for the sign-in call
+     * to come back.
+     *
+     * `signInWithCustomToken` resolves before the app's own
+     * `onAuthStateChanged` listener has run, so releasing the hold here left a
+     * window exactly one render wide in which the router saw a settled
+     * hand-off and no session — and redirected to `/lets-start`. That page is
+     * a dead end: the signed-in branch of the root layout only redirects out
+     * of `(auth)` and `/`, so the app then sat on the signed-out landing with
+     * a perfectly good session behind it. Which is what it did: a 200 from
+     * redeem, a user in Firebase, and Sign in / Sign up on the screen.
+     *
+     * Our listener is registered after the context's, and Firebase notifies
+     * them in one synchronous batch, so by the time this resolves the
+     * context's `setSession` is in the same React batch as the state this
+     * unblocks. The timeout is only so a listener that never fires cannot
+     * hold the window forever; the ordinary signed-out path takes over.
+     */
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        stop();
+        resolve();
+      };
+      const timer = setTimeout(done, 8000);
+      const stop = onAuthStateChanged(AuthApp, (user) => {
+        if (user) done();
+      });
+    });
   } catch (err) {
     console.warn("[studio] hand-off failed", err);
   } finally {
