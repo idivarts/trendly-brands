@@ -73,18 +73,56 @@ export default function RootLayout() {
         ...FontAwesome.font,
     });
 
-    // Expo Router uses Error Boundaries to catch errors in the navigation tree.
+    /*
+     * A font that did not arrive is cosmetic. It must not take the app down.
+     *
+     * This was the Expo Router template's `if (error) throw error`, which
+     * nobody revisited. On the web, expo-font loads through
+     * `fontfaceobserver`, and that rejects with "6000ms timeout exceeded" if
+     * a font file has not arrived in six seconds. On a slow connection that
+     * is an ordinary Tuesday — and it took down the WHOLE app two different
+     * ways: the throw landed in the error boundary as "TRENDLY - SYSTEM
+     * ERROR, Error Code: 500", and before it did, `!loaded` returned null,
+     * so the page sat blank. Neither says anything about fonts, so it reads
+     * as the app being broken.
+     *
+     * Now a failure is logged and the app renders in the fallback font,
+     * which is what the browser was already showing anyway.
+     */
     useEffect(() => {
-        if (error) throw error;
+        if (error) {
+            console.warn(
+                "[fonts] a font did not load; rendering in the fallback font instead",
+                error,
+            );
+        }
     }, [error]);
 
+    /*
+     * Settled, not loaded: failing counts.
+     *
+     * The timer is a backstop for the case the observer never settles at
+     * all — no error, no load, just silence, which leaves the person at a
+     * blank page with nothing to click. Eight seconds is past
+     * fontfaceobserver's own six, so in the normal slow-font case the error
+     * path above has already run and this never fires.
+     */
+    const [fontsTimedOut, setFontsTimedOut] = useState(false);
     useEffect(() => {
-        if (loaded) {
+        if (loaded || error) return;
+        const t = setTimeout(() => setFontsTimedOut(true), 8000);
+        return () => clearTimeout(t);
+    }, [loaded, error]);
+
+    const fontsSettled = loaded || error != null || fontsTimedOut;
+
+    useEffect(() => {
+        if (fontsSettled) {
             SplashScreen.hideAsync();
         }
-    }, [loaded]);
+    }, [fontsSettled]);
 
-    if (!loaded) {
+    if (!fontsSettled) {
         return null;
     }
 
