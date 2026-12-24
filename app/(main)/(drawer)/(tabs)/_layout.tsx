@@ -1,3 +1,4 @@
+import { isStudioShell } from "@/utils/studio-shell/shell";
 import { Tabs } from "expo-router";
 import React from "react";
 
@@ -50,7 +51,20 @@ const TabLayout = () => {
                 tabBarShowLabel: true,
                 tabBarHideOnKeyboard: true,
                 tabBarStyle: {
-                    display: xl ? "none" : "flex",
+                    /*
+                     * Hidden in the Trendly Studio window at ANY width.
+                     *
+                     * `xl` is 1024, and the desktop window gives this view the
+                     * space left beside its own 248px sidebar — so a window
+                     * under about 1272px wide drops the view below the
+                     * breakpoint and the bar comes back, inside a shell whose
+                     * sidebar already lists Strategy, Calendar, Content and
+                     * Inbox. Two navigations for the same four screens, one
+                     * inside the other, and only on smaller windows, which is
+                     * the kind of thing that gets reported as "the layout
+                     * breaks when I resize".
+                     */
+                    display: xl || isStudioShell() ? "none" : "flex",
                     paddingHorizontal: 12,
                     paddingTop: BAR_TOP_PADDING,
                     paddingBottom: bottomPadding,
