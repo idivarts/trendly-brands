@@ -1,4 +1,4 @@
-import { parseDesignAiContext } from "../parse";
+import { contextLabel, parseDesignAiContext } from "../parse";
 
 describe("parseDesignAiContext", () => {
     it("keeps the blocks the backend sent, in order", () => {
@@ -43,5 +43,37 @@ describe("parseDesignAiContext", () => {
 
         expect(got.blocks).toHaveLength(1);
         expect(got.blocks[0].title).toBe("Context");
+    });
+});
+
+describe("contextLabel", () => {
+    const ctx = (keys: string[]) => ({
+        contentId: "C1",
+        blocks: keys.map((key) => ({ key, title: key, body: "x" })),
+    });
+
+    it("names every block it knows a phrase for", () => {
+        expect(contextLabel(ctx(["film", "content", "designSystem"]))).toBe(
+            "Knows this film, the content it is for, and your brand kit"
+        );
+    });
+
+    it("joins two with and, and leaves one alone", () => {
+        expect(contextLabel(ctx(["film", "designSystem"]))).toBe(
+            "Knows this film and your brand kit"
+        );
+        expect(contextLabel(ctx(["film"]))).toBe("Knows this film");
+    });
+
+    /*
+     * A block with no phrase is left OUT of the label rather than shown as
+     * a key. Incomplete beats wrong: the blocks are one tap away and always
+     * complete, and "Knows this film and renderFindings" is worse than a
+     * label that does not mention it.
+     */
+    it("does not name a block key it has no phrase for", () => {
+        expect(contextLabel(ctx(["film", "somethingNew"]))).toBe("Knows this film");
+        expect(contextLabel(ctx(["onlyNew"]))).toBe("Knows about this film");
+        expect(contextLabel(null)).toBe("");
     });
 });
