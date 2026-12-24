@@ -20,7 +20,6 @@ import {
     RIGHT_MIN,
     clampPaneWidth,
     fitPanes,
-    openingPanes,
     type StudioLayout,
 } from "@/components/designs/studio-panes";
 import { DesignCheckedOutBanner } from "@/components/designs/DesignCheckedOutBanner";
@@ -818,19 +817,21 @@ const DesignDetail = () => {
 
     const { width: windowWidth } = useBreakpoints();
 
-    // ── An empty film opens differently ──────────────────────────────────
-    // There is nothing to look at and nothing to lay out, so the one thing
-    // a person can do — say what they want — gets about half the width and
-    // the timeline folds away, since it has no rows to draw.
+    // ── An empty film folds the timeline, and nothing else ───────────────
+    // It used to widen the prompt to about half the window as well, on the
+    // reasoning that an empty design has nothing to look at. In use that
+    // reads as the panel RESIZING ITSELF: the one column you work in is a
+    // different width on the way in than it is a minute later, and the jump
+    // lands exactly when the first scene arrives and your attention is on
+    // the stage. A panel that changes width on its own is harder to live
+    // with than one that is narrower than it could have been, so the width
+    // is now whatever the person chose, always.
     //
-    // A PRESENTATION, not a stored preference: nothing about it is written
-    // to storage, and the moment the first scene lands the studio returns
-    // to the layout the person actually chose. `nudged` is how a person
-    // takes it back — once they move a divider or open the timeline
-    // themselves, the opening shape stops overriding them, because a panel
-    // that springs back after you drag it is broken, not opinionated.
+    // The timeline still folds, which is a different claim: it has no rows
+    // to draw, so it would be a band of empty ruler. `nudged` is how a
+    // person takes that back — open it yourself and it stays open.
     const [nudged, setNudged] = useState(false);
-    const opening = !written && !nudged;
+    const timelineFolded = !written && !nudged;
 
     // Reset when a film arrives, so the NEXT empty design gets its own
     // opening shape rather than inheriting a nudge from this one.
@@ -841,21 +842,18 @@ const DesignDetail = () => {
     }, [written]);
 
     const panes = useMemo(
-        () =>
-            opening
-                ? openingPanes(windowWidth, layout.right)
-                : fitPanes(layout.left, layout.right, windowWidth),
-        [opening, layout.left, layout.right, windowWidth]
+        () => fitPanes(layout.left, layout.right, windowWidth),
+        [layout.left, layout.right, windowWidth]
     );
-    const timelineOpen = opening ? false : layout.timeline;
+    const timelineOpen = timelineFolded ? false : layout.timeline;
 
     const resizePane = useCallback(
         (side: "left" | "right", proposed: number, settle: boolean) => {
-            setNudged(true);
             setLayout((prev) => {
-                // From what is ON SCREEN, not from the stored layout: while
-                // the opening shape is showing they differ, and starting
-                // from the stored one would make the first drag jump.
+                // From what is ON SCREEN, not from the stored layout: the
+                // two differ whenever fitPanes has had to clamp for the
+                // window, and starting from the stored one would make the
+                // first drag jump by however much it clamped.
                 const base = side === "left" ? panes.left : panes.right;
                 const other = side === "left" ? panes.right : panes.left;
                 const min = side === "left" ? LEFT_MIN : RIGHT_MIN;
