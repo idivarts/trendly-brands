@@ -8,7 +8,7 @@ import Colors from "@/shared-uis/constants/Colors";
 import { fs, lh } from "@/constants/Typography";
 import { useTheme } from "@react-navigation/native";
 
-import type { AiContextBlock } from "@/utils/ai-context/parse";
+import type { AiContextBlock, AiReachGroup } from "@/utils/ai-context/parse";
 
 export interface AiContextChipProps {
     blocks: AiContextBlock[];
@@ -17,6 +17,19 @@ export interface AiContextChipProps {
      * WHAT is attached; the sheet says what is in it.
      */
     label: string;
+    /**
+     * What the assistant can go and FETCH, as opposed to what it holds.
+     *
+     * Both halves matter since the standing context shrank from ~2,900
+     * tokens to ~270: the handed half is small on purpose now, and a chip
+     * describing only that half describes something smaller than the truth
+     * — which is how a user ends up pasting their own palette into a prompt
+     * beside an agent that could have fetched it.
+     *
+     * Empty against an older backend, and then the chip renders exactly as
+     * it did before this existed.
+     */
+    reach?: AiReachGroup[];
 }
 
 /**
@@ -37,7 +50,7 @@ export interface AiContextChipProps {
  * of guessing — and when it IS wrong, they can see exactly which field to
  * fix on the content screen.
  */
-export function AiContextChip({ blocks, label }: AiContextChipProps) {
+export function AiContextChip({ blocks, label, reach = [] }: AiContextChipProps) {
     const theme = useTheme();
     const colors = useMemo(() => Colors(theme), [theme]);
     const styles = useMemo(() => makeStyles(colors), [colors]);
@@ -46,6 +59,10 @@ export function AiContextChip({ blocks, label }: AiContextChipProps) {
     // Nothing to tell: a design that stands on its own with nothing written
     // in it yet. A chip promising context there would be a lie.
     if (blocks.length === 0) return null;
+
+    // A number, not a second sentence: the chip is one line above the
+    // composer, and the sheet is where the groups are named.
+    const canFetch = reach.reduce((n, g) => n + g.count, 0);
 
     return (
         <>
@@ -60,6 +77,7 @@ export function AiContextChip({ blocks, label }: AiContextChipProps) {
                     <Text style={styles.chipText} numberOfLines={1}>
                         {label}
                     </Text>
+                    {canFetch > 0 && <Text style={styles.chipCount}>+{canFetch}</Text>}
                     <Text style={styles.chipHint}>View</Text>
                 </Pressable>
             </View>
@@ -90,8 +108,9 @@ export function AiContextChip({ blocks, label }: AiContextChipProps) {
                             </Pressable>
                         </View>
                         <Text style={styles.sheetHint}>
-                            Sent with every message in this conversation, so you never have to
-                            repeat it.
+                            {canFetch > 0
+                                ? "The text below goes with every message, so you never have to repeat it. The rest it fetches when a question needs it."
+                                : "Sent with every message in this conversation, so you never have to repeat it."}
                         </Text>
                         <ScrollView style={styles.sheetBody}>
                             {blocks.map((b) => (
@@ -105,6 +124,35 @@ export function AiContextChip({ blocks, label }: AiContextChipProps) {
                                     </Text>
                                 </View>
                             ))}
+
+                            {/*
+                                The second half: what it can go and GET.
+
+                                Under the sent text, not above it. The question
+                                that brings someone here is "does it have the
+                                right brief", and that is answered by the bytes.
+                                The reach answers the question they ask next —
+                                why their brand colours are not in the brief:
+                                because the assistant fetches them.
+                            */}
+                            {reach.length > 0 && (
+                                <View style={styles.reach}>
+                                    <Text style={styles.blockTitle}>
+                                        And it can fetch, whenever a question needs it
+                                    </Text>
+                                    {reach.map((g) => (
+                                        <View key={g.key} style={styles.reachRow}>
+                                            <View style={styles.reachHead}>
+                                                <Text style={styles.reachTitle}>{g.title}</Text>
+                                                <Text style={styles.reachCount}>{g.count}</Text>
+                                            </View>
+                                            {g.note !== "" && (
+                                                <Text style={styles.reachNote}>{g.note}</Text>
+                                            )}
+                                        </View>
+                                    ))}
+                                </View>
+                            )}
                         </ScrollView>
                     </Pressable>
                 </Pressable>
@@ -193,5 +241,51 @@ const makeStyles = (colors: ReturnType<typeof Colors>) =>
             fontSize: fs(12),
             lineHeight: lh(18),
             fontFamily: "monospace",
+        },
+
+        // The chip's "+43". A badge, so the row still ends in View — the
+        // affordance that opens the sheet where both halves are explained.
+        chipCount: {
+            color: colors.textSecondary,
+            fontSize: fs(10),
+            lineHeight: lh(16),
+            fontWeight: "700",
+            paddingVertical: 5,
+            paddingLeft: 6,
+        },
+
+        // Ruled off, not just spaced: above are the literal bytes the model
+        // received, below is a description of capability. A reader who
+        // scrolls in without noticing the change takes the group names for
+        // more prompt text.
+        reach: {
+            marginTop: 4,
+            paddingTop: 14,
+            paddingBottom: 6,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+        },
+        reachRow: { paddingBottom: 10 },
+        reachHead: { flexDirection: "row", alignItems: "center", gap: 7 },
+        reachTitle: {
+            color: colors.text,
+            fontSize: fs(13),
+            lineHeight: lh(18),
+            fontWeight: "600",
+            flexShrink: 1,
+        },
+        reachCount: {
+            color: colors.textSecondary,
+            fontSize: fs(10),
+            lineHeight: lh(14),
+            fontWeight: "700",
+        },
+        // Proportional, unlike the blocks above: these are sentences, and
+        // the monospace up there is for timelines read in columns.
+        reachNote: {
+            color: colors.textSecondary,
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            paddingTop: 2,
         },
     });
