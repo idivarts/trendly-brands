@@ -227,6 +227,20 @@ jobs:
       # ── The bundle env. Keep in sync with the build step in native-build.yaml. ──
       - name: Publish OTA
         env:
+          # `expo export` bundles both platforms in ONE node process and peaks
+          # just over node's default old-space (~2GB). The bundle has grown
+          # into that ceiling, so the job started flapping: identical commits
+          # pass or die with "Ineffective mark-compacts near heap limit"
+          # depending on the runner. The failure looks like a code error — it
+          # aborts at 99.9% with SIGABRT — and it is not one.
+          #
+          # The runner has 16GB, and nothing else heavy runs beside this.
+          # `ota-publish` starts with `export $(cat .env.local | xargs)`, which
+          # beats this env block for any key the secret also defines; this one
+          # is CI-only and never in .env.local, so it survives. It changes the
+          # heap of the bundler, not the bundle, so it is NOT one of the vars
+          # that has to match native-build.yaml.
+          NODE_OPTIONS: --max-old-space-size=6144
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           OTA_CHANNEL: ${{ needs.decide.outputs.channel }}
           OTA_PLATFORM: ${{ needs.decide.outputs.ota_platform }}
