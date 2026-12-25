@@ -1245,6 +1245,10 @@ const DesignDetail = () => {
                            hand-written label stopped being true the moment
                            a third block (the brand kit) was added. */
                         label={contextLabel(aiContext)}
+                        /* And what it can go and GET. The standing context
+                           is ~270 tokens now; naming only what was handed
+                           over describes less than the agent can do. */
+                        reach={aiContext.reach}
                     />
                 ) : undefined
             }
