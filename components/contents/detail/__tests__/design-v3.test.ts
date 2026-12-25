@@ -1,4 +1,4 @@
-import { filmToShow, newDesignBody, pickDesignForContent } from "@/components/contents/detail/design-v3";
+import { filmToShow, newDesignBody, pickDesignForContent, renderedFilmKey } from "@/components/contents/detail/design-v3";
 
 describe("pickDesignForContent", () => {
     it("has nothing to open when the post has no designs", () => {
@@ -88,5 +88,61 @@ describe("filmToShow", () => {
         expect(filmToShow({ renderUrl: "", previewUrl: "" })).toEqual({ kind: "nothing" });
         expect(filmToShow(null)).toEqual({ kind: "nothing" });
         expect(filmToShow(undefined)).toEqual({ kind: "nothing" });
+    });
+});
+
+/*
+ * The bug: the page showed a new v3 render while the publish gate said
+ * "a reel needs a video".
+ *
+ * MediaStage reads the content document, so the film appeared. The gate
+ * reads a LOCAL copy of attachments, refreshed only when the watched render
+ * pointer changes — and the watcher was a `??` chain over the two older
+ * pointers, so it never saw the v3 one at all.
+ */
+describe("renderedFilmKey", () => {
+    it("is empty when nothing has been rendered", () => {
+        expect(renderedFilmKey(undefined)).toBe("");
+        expect(renderedFilmKey(null)).toBe("");
+        expect(renderedFilmKey({})).toBe("");
+        expect(renderedFilmKey({ designV3Ref: { previewUrl: "p" } as any })).toBe("");
+    });
+
+    it("changes when a v3 render lands — the case that shipped broken", () => {
+        const before = renderedFilmKey({ designV3Ref: {} });
+        const after = renderedFilmKey({ designV3Ref: { renderUrl: "https://cdn/new.mp4" } });
+        expect(after).not.toBe(before);
+    });
+
+    it("sees a v3 render land on a post that ALREADY has an older render", () => {
+        // A `??` chain returns the composition URL both times and the new film
+        // is never adopted. This is the regression, in one assertion.
+        const item = { compositionRef: { renderUrl: "https://cdn/comp.mp4" } };
+        const before = renderedFilmKey(item);
+        const after = renderedFilmKey({ ...item, designV3Ref: { renderUrl: "https://cdn/v3.mp4" } });
+        expect(after).not.toBe(before);
+    });
+
+    it("sees each of the three pointers change on its own", () => {
+        const base = {
+            compositionRef: { renderUrl: "a" },
+            designRef: { renderUrl: "b" },
+            designV3Ref: { renderUrl: "c" },
+        };
+        const key = renderedFilmKey(base);
+        expect(renderedFilmKey({ ...base, compositionRef: { renderUrl: "a2" } })).not.toBe(key);
+        expect(renderedFilmKey({ ...base, designRef: { renderUrl: "b2" } })).not.toBe(key);
+        expect(renderedFilmKey({ ...base, designV3Ref: { renderUrl: "c2" } })).not.toBe(key);
+    });
+
+    it("is stable when nothing changed, so an unrelated write does not clobber edits", () => {
+        const item = { designV3Ref: { renderUrl: "https://cdn/x.mp4" } };
+        expect(renderedFilmKey(item)).toBe(renderedFilmKey({ ...item }));
+    });
+
+    it("does not confuse one pointer's URL for another's", () => {
+        expect(renderedFilmKey({ compositionRef: { renderUrl: "u" } })).not.toBe(
+            renderedFilmKey({ designV3Ref: { renderUrl: "u" } }),
+        );
     });
 });

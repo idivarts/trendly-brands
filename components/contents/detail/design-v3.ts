@@ -124,3 +124,42 @@ export function filmToShow(ref: {
     if (ref?.previewUrl) return { kind: "player", url: ref.previewUrl };
     return { kind: "nothing" };
 }
+
+/**
+ * Which rendered film this post currently carries, as one comparable value.
+ *
+ * A render is baked OUT OF BAND: the worker — or Trendly Studio — writes the
+ * MP4 and the new `attachments` straight to the content document while the
+ * editor is open. The page therefore watches for the film changing and
+ * re-adopts the server's attachments when it does, so a render shows up and
+ * becomes publishable without a reload.
+ *
+ * ⚠️ Every pointer, and NOT a `??` chain. There are three, because three
+ * generations of the editor each bake to their own field, and a chain
+ * returns the first non-empty one — so a v3 render landing on a post that
+ * already has a composition URL is invisible. That is not hypothetical: the
+ * page showed the new film (MediaStage reads the document) while the publish
+ * gate still said "a reel needs a video" (the gate reads the local
+ * attachments copy, which was never refreshed).
+ *
+ * Empty means nothing has been rendered — distinct from "something was, and
+ * is unchanged", which is what the separators alone would look like.
+ */
+export function renderedFilmKey(
+    item:
+        | {
+              compositionRef?: { renderUrl?: string } | null;
+              designRef?: { renderUrl?: string } | null;
+              designV3Ref?: { renderUrl?: string } | null;
+          }
+        | null
+        | undefined,
+): string {
+    const urls = [
+        item?.compositionRef?.renderUrl ?? "",
+        item?.designRef?.renderUrl ?? "",
+        item?.designV3Ref?.renderUrl ?? "",
+    ];
+    if (urls.every((u) => u === "")) return "";
+    return urls.join("\u0000");
+}

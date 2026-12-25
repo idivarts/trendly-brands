@@ -70,7 +70,7 @@ import { isFormatPlatformCompatible } from "@/shared-libs/firestore/trendly-pro/
 import { ALL_PLATFORMS, Platform as ContentPlatform, PlatformEnum } from "@/shared-libs/firestore/trendly-pro/constants/platform";
 import { variationSpecForPlatform } from "@/shared-libs/firestore/trendly-pro/constants/platform-fields";
 import { effectiveContentForPlatform, VariationOverridableField } from "@/shared-libs/firestore/trendly-pro/models/variations";
-import { newDesignBody, pickDesignForContent } from "@/components/contents/detail/design-v3";
+import { newDesignBody, pickDesignForContent, renderedFilmKey } from "@/components/contents/detail/design-v3";
 import { HttpError, HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import { useConfirmationModel } from "@/shared-uis/components/ConfirmationModal";
 import Toaster from "@/shared-uis/components/toaster/Toaster";
@@ -356,8 +356,9 @@ const CreateContentScreen = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [seedItem?.status]);
 
-    // A Design-Stage render writes the baked images/video straight to the content
-    // doc (designRef.renderUrl + attachments) — out-of-band from the one-shot
+    // A render — Design Stage, a composition, Design Studio v3, or one baked
+    // in Trendly Studio — writes the video and the new attachments straight to
+    // the content doc, out-of-band from the one-shot
     // hydration above. Mirror the new attachments into local state the moment the
     // baked cover changes, so MediaStage + the Preview panel show the render
     // immediately instead of only after a page refresh. Baselined on first load so
@@ -367,26 +368,31 @@ const CreateContentScreen = () => {
     const renderBaselinedRef = useRef(false);
     useEffect(() => {
         if (!seedItem) return;
-        // Either pointer, because either can be what was rendered: a timeline
-        // wins over a design when the backend resolves the target, and its
-        // output lands on `compositionRef.renderUrl`. Watching only the design
-        // meant a rendered timeline appeared on the page after a reload and not
-        // before it.
-        const renderUrl =
-            seedItem.compositionRef?.renderUrl ?? seedItem.designRef?.renderUrl;
+        // EVERY pointer, not the first non-empty one. Three generations of the
+        // editor each bake to their own field, so a `??` chain hides a render
+        // that lands on a later field while an earlier one is already set —
+        // which is exactly how a v3 render showed on the page (MediaStage reads
+        // the document) while the publish gate still said "a reel needs a
+        // video" (the gate reads this local attachments copy).
+        const renderKey = renderedFilmKey(seedItem);
         if (!renderBaselinedRef.current) {
-            seenRenderRef.current = renderUrl;
+            seenRenderRef.current = renderKey;
             renderBaselinedRef.current = true;
             return;
         }
-        if (renderUrl && renderUrl !== seenRenderRef.current) {
-            seenRenderRef.current = renderUrl;
+        if (renderKey !== "" && renderKey !== seenRenderRef.current) {
+            seenRenderRef.current = renderKey;
             setAttachments(seedItem.attachments ?? []);
             skipDirtyRef.current = true;
             setDirty(false);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [seedItem, seedItem?.designRef?.renderUrl, seedItem?.compositionRef?.renderUrl]);
+    }, [
+        seedItem,
+        seedItem?.designRef?.renderUrl,
+        seedItem?.compositionRef?.renderUrl,
+        seedItem?.designV3Ref?.renderUrl,
+    ]);
 
     // ── Unsaved-changes (dirty) tracking ─────────────────────────────────────
     const [dirty, setDirty] = useState(false);
