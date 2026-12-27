@@ -27,7 +27,7 @@
  */
 import { ContentType } from "@/components/content-calendar/types";
 import { designNameFromText } from "@/components/designs/design-naming";
-import { canonicalSize } from "./media-spec";
+import { canonicalSize, designKindForContentType } from "./media-spec";
 
 /** The fields of a design this module needs. Deliberately minimal. */
 export interface LinkedDesign {
@@ -77,6 +77,16 @@ export const UNTITLED_POST_DESIGN = "Design for this post";
 export function newDesignBody(contentType: ContentType, contentId: string, contentTitle?: string) {
     const { width, height } = canonicalSize(contentType);
     return {
+        // What it IS, beside where it is laid out — and from the same place,
+        // because the two have to agree. A carousel on a reel's canvas is a
+        // carousel Instagram will crop; a photo post whose design thinks it
+        // is a film exports an MP4 the post cannot publish.
+        //
+        // Sent even for a film, rather than omitted. The backend reads an
+        // absent kind as a film either way, but "send it unless it happens
+        // to be the default" is a rule with a special case in it, and the
+        // special case is the one nobody tests.
+        kind: designKindForContentType(contentType),
         // Named after the post, not "Untitled design": the studio's list is
         // brand-wide, so a film made from a post needs to say which one.
         name: designNameFromText(contentTitle, UNTITLED_POST_DESIGN),

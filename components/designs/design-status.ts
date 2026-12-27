@@ -11,6 +11,46 @@
  * and inspector-tabs modules.
  */
 
+/**
+ * What a design IS: a film, a still, or a carousel of slides.
+ *
+ * Mirrors the backend's DesignKind* constants (design_shape.go). A design was
+ * a film and nothing else until "Photos & carousels", so EVERY design that
+ * already exists carries no kind at all — the field is absent on the wire,
+ * not empty. Read it through `normalizeDesignKind`; comparing a raw value to
+ * "film" gets every one of those designs wrong.
+ */
+export type DesignKind = "film" | "still" | "slides";
+
+/**
+ * Coerces whatever the backend sent into a kind, falling back to film.
+ *
+ * Absent is the normal case, not a defect, and an unrecognised string is a
+ * backend that is ahead of this build. Both are films as far as anything on
+ * this screen is concerned, and refusing either would blank a row that works.
+ */
+export function normalizeDesignKind(v: string | null | undefined): DesignKind {
+    return v === "still" || v === "slides" ? v : "film";
+}
+
+/**
+ * What the header and the list rows call it, in the user's words.
+ *
+ * Not the backend's words. "film", "still" and "slides" are the export
+ * pipeline's vocabulary; what the user made is a Video, a Photo or a
+ * Carousel, which is also what the content type beside it says.
+ */
+export const DESIGN_KIND_LABELS: Record<DesignKind, string> = {
+    film: "Video",
+    still: "Photo",
+    slides: "Carousel",
+};
+
+/** "Video" | "Photo" | "Carousel", for anything carrying a kind — or none. */
+export function designKindLabel(d: { kind?: string } | null | undefined): string {
+    return DESIGN_KIND_LABELS[normalizeDesignKind(d?.kind)];
+}
+
 export type DesignRenderStatus = "queued" | "rendering" | "done" | "failed";
 export type DesignAuthorStatus = "queued" | "writing" | "done" | "failed";
 export type DesignPreviewStatus = "queued" | "running" | "done" | "failed";
@@ -23,6 +63,15 @@ export interface DesignPreviewFrame {
 
 /** The shape these rules need. Both screens' row/detail types satisfy it. */
 export interface DesignStatusFields {
+    /**
+     * What this design is — see {@link DesignKind}.
+     *
+     * Optional because it is ABSENT on every design made before photos and
+     * carousels existed, and the backend omits it for a film. Never read it
+     * directly: `designKindLabel` / `normalizeDesignKind` are what turn the
+     * absence into "film", which is what those designs are.
+     */
+    kind?: string;
     format?: { width: number; height: number; fps: number };
     durationMs?: number;
     projectPrefix?: string;
