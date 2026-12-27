@@ -12,26 +12,24 @@
  */
 
 /**
- * What a design IS: a film, a still, or a carousel of slides.
+ * What a design IS, and how to read it, come from the shared mirror of the
+ * backend model — NOT from a copy kept here.
  *
- * Mirrors the backend's DesignKind* constants (design_shape.go). A design was
- * a film and nothing else until "Photos & carousels", so EVERY design that
- * already exists carries no kind at all — the field is absent on the wire,
- * not empty. Read it through `normalizeDesignKind`; comparing a raw value to
- * "film" gets every one of those designs wrong.
+ * They were briefly declared in this file, which is how a mirror stops
+ * mirroring: the union and the fallback have to match design_shape.go exactly,
+ * and two declarations of them drift the first time the backend gains a kind.
+ * Re-exported rather than merely imported so the screens in this folder keep
+ * one import, and so a reader of this file still finds the rule it depends on.
  */
-export type DesignKind = "film" | "still" | "slides";
+export {
+    normalizeDesignKind,
+    type DesignKind,
+} from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 
-/**
- * Coerces whatever the backend sent into a kind, falling back to film.
- *
- * Absent is the normal case, not a defect, and an unrecognised string is a
- * backend that is ahead of this build. Both are films as far as anything on
- * this screen is concerned, and refusing either would blank a row that works.
- */
-export function normalizeDesignKind(v: string | null | undefined): DesignKind {
-    return v === "still" || v === "slides" ? v : "film";
-}
+import {
+    normalizeDesignKind as readDesignKind,
+    type DesignKind as Kind,
+} from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 
 /**
  * What the header and the list rows call it, in the user's words.
@@ -40,7 +38,7 @@ export function normalizeDesignKind(v: string | null | undefined): DesignKind {
  * pipeline's vocabulary; what the user made is a Video, a Photo or a
  * Carousel, which is also what the content type beside it says.
  */
-export const DESIGN_KIND_LABELS: Record<DesignKind, string> = {
+export const DESIGN_KIND_LABELS: Record<Kind, string> = {
     film: "Video",
     still: "Photo",
     slides: "Carousel",
@@ -48,7 +46,7 @@ export const DESIGN_KIND_LABELS: Record<DesignKind, string> = {
 
 /** "Video" | "Photo" | "Carousel", for anything carrying a kind — or none. */
 export function designKindLabel(d: { kind?: string } | null | undefined): string {
-    return DESIGN_KIND_LABELS[normalizeDesignKind(d?.kind)];
+    return DESIGN_KIND_LABELS[readDesignKind(d?.kind)];
 }
 
 export type DesignRenderStatus = "queued" | "rendering" | "done" | "failed";
