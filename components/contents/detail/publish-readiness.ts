@@ -4,6 +4,7 @@ import {
     isFormatPlatformCompatible,
 } from "@/shared-libs/firestore/trendly-pro/constants/content-format";
 import { Platform, PlatformEnum } from "@/shared-libs/firestore/trendly-pro/constants/platform";
+import type { DesignCutRenderStatus } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import {
     effectiveContentForPlatform,
     type IContentVariation,
@@ -150,6 +151,38 @@ export interface PublishReadinessInput {
      * generic post", which is exactly what used to be assumed.
      */
     variations?: ReadinessVariation[] | Record<string, ReadinessVariation>;
+    /**
+     * The platforms this post actually targets (`content.platforms`).
+     *
+     * ⚠️ NEEDED BECAUSE A VARIATION OUTLIVES THE TARGET. Dropping Instagram
+     * from a post does not delete its variation document, so without this the
+     * content-tier media and caption gates were stood down by a leftover
+     * Instagram variation on a YouTube-only post whose master film had never
+     * been rendered — the destination was still blocked, so nothing wrong
+     * published, but the earlier and far more actionable "Render your film"
+     * was lost.
+     *
+     * Absent, or empty, means "we were not told", and every aggregate below
+     * then reads every variation exactly as it did before.
+     *
+     * Deliberately NOT applied to {@link effectiveForDestination}: a
+     * destination is a chosen account, and the backend's EffectiveForPlatform
+     * merges its variation whatever `platforms` says. Only the "does ANY
+     * platform have its own?" questions are scoped.
+     */
+    targetPlatforms?: Platform[];
+    /**
+     * Each destination platform's CUT state, as `GET …/designs/:id/cuts`
+     * derives it — keyed by platform.
+     *
+     * ⚠️ `designRenderState` above is the MASTER's and says nothing about a
+     * cut. A cut's staleness is "rendered from a revision the design has since
+     * moved off", which only the backend can answer (it compares the cut's
+     * renderedPrefix against the design's current projectPrefix), and the
+     * studio's own chip row already asks it. Absent means no cut state is
+     * known, and every destination is judged exactly as it was before.
+     */
+    cutStates?: Partial<Record<Platform, DesignCutRenderStatus>>;
 }
 
 const variationList = (
@@ -212,9 +245,25 @@ export function effectiveForDestination(
     };
 }
 
-/** Whether any variation carries media of its own — a cut's film, in practice. */
+/**
+ * The variations that belong to a platform this post still targets.
+ *
+ * ⚠️ Only for the "does ANY platform have its own …?" aggregates, which stand
+ * the CONTENT-tier gates down. Those gates are about the generic post, and the
+ * only thing that makes them safe to stand down is a destination that is
+ * getting something else instead — which a variation for a platform the post
+ * no longer targets is not. See {@link PublishReadinessInput.targetPlatforms}.
+ */
+const targetedVariations = (input: PublishReadinessInput): ReadinessVariation[] => {
+    const all = variationList(input.variations);
+    const targets = input.targetPlatforms;
+    if (!targets || targets.length === 0) return all;
+    return all.filter((v) => !!v?.platform && targets.includes(v.platform));
+};
+
+/** Whether any targeted platform carries media of its own — a cut's film, in practice. */
 export function anyPlatformHasOwnMedia(input: PublishReadinessInput): boolean {
-    return variationList(input.variations).some((v) =>
+    return targetedVariations(input).some((v) =>
         (v?.overriddenFields ?? []).includes("attachments")
     );
 }
@@ -353,9 +402,17 @@ export function contentPublishGates(input: PublishReadinessInput): PublishGate[]
     return gates;
 }
 
-/** Whether any variation has written a caption of its own with words in it. */
+/**
+ * Whether any targeted platform has written a caption of its own with words in
+ * it.
+ *
+ * Scoped to the targeted platforms for the same reason the media question is: a
+ * caption on a variation for a platform the post no longer goes to is not what
+ * any of these destinations will post, so it is no reason to stop saying the
+ * generic caption is empty.
+ */
 export function anyPlatformHasOwnCaption(input: PublishReadinessInput): boolean {
-    return variationList(input.variations).some(
+    return targetedVariations(input).some(
         (v) =>
             (v?.overriddenFields ?? []).includes("caption") &&
             !!(v?.caption ?? "").trim()
@@ -446,6 +503,27 @@ export function destinationBlocks(
                 continue;
             }
             if (contentFormat !== "text" && input.designRenderState === "stale") {
+                block("Film changed since the render");
+                continue;
+            }
+        }
+
+        // ⚠️ AND A DESTINATION WITH ITS OWN CUT HAS ITS OWN STALENESS. Nothing
+        // above asks about it: `designRenderState` is derived from the master,
+        // and the content-tier design gate stands down for the whole post the
+        // moment any platform overrides `attachments`. So three rendered cuts,
+        // one edit to the film, and all three destinations read ready and
+        // publish films from a revision the design has moved off — while a
+        // fourth destination still on the master is blocked for exactly that.
+        // The studio has known this all along (it is the `state` every chip
+        // draws); this is the content page finally asking.
+        //
+        // Only "stale" blocks. A cut mid-render, or one whose render failed,
+        // still has whatever file it had, and refusing those would refuse a
+        // publish the backend would happily make — the failure this whole
+        // module exists to avoid.
+        if (contentFormat !== "text" && own.mediaOrigin === "own") {
+            if (input.cutStates?.[d.platform] === "stale") {
                 block("Film changed since the render");
                 continue;
             }
@@ -613,22 +691,34 @@ export function destinationWarnings(
             );
         }
 
-        // ⚠️ FACEBOOK HAS NO CAROUSEL BRANCH AT ALL on the backend —
-        // publishToFacebook tests firstVideoURL before firstImageURL, so a
-        // carousel holding any motion slide goes out as a SINGLE VIDEO POST
-        // of that one slide, with every photograph gone, and nothing logged.
+        // ⚠️ FACEBOOK HAS NO CAROUSEL BRANCH AT ALL on the backend.
+        // publishToFacebook reads firstVideoURL, then firstImageURL, and posts
+        // THAT ONE ITEM — a page video when any slide has motion, otherwise a
+        // single photograph. Either way every other slide is gone, and nothing
+        // is logged.
         //
-        // That is not new, but this change made it reachable: until a
-        // carousel could hold video, the same post went out as the first
-        // photograph. Building Facebook a carousel path is out of scope here
-        // (the settled decision is to leave Facebook carousels alone), so the
-        // honest move is to say so before the press rather than after.
-        if (d.platform === PlatformEnum.Facebook && videos.length > 0) {
+        // ⚠️ NOT GUARDED ON `videos.length > 0`, which is what it used to be.
+        // Facebook supports the carousel FORMAT, so a six-photograph carousel
+        // to a Page showed green, reported `published`, and put one photograph
+        // on the Page — the commonest carousel shape there was the one shape
+        // this file said nothing about, while the LinkedIn and Instagram
+        // warnings beside it covered rarer ones.
+        //
+        // Building Facebook a carousel path is out of scope (the settled
+        // decision is to leave Facebook carousels alone), so the honest move is
+        // to say so before the press rather than after. Below two slides it is
+        // a content-tier gate's problem, not a warning's.
+        if (d.platform === PlatformEnum.Facebook && children.length >= MIN_CAROUSEL_CHILDREN) {
+            // The one item that actually goes out, in the publisher's own
+            // order of preference: the first motion slide if there is one,
+            // else the first slide.
+            const only = videos.length > 0 ? videos[0] : children[0];
+            const rest = children.length - 1;
             warn(
                 d.platform,
-                `${label} does not post carousels — it will publish ${slideList(videos.slice(0, 1))} ` +
-                    `on its own, and the other ${children.length - 1} ` +
-                    `${children.length - 1 === 1 ? "slide" : "slides"} will not be posted.`
+                `${label} does not post carousels — it will publish ${slideList([only])} ` +
+                    `on its own, and the other ${rest} ` +
+                    `${rest === 1 ? "slide" : "slides"} will not be posted.`
             );
         }
 

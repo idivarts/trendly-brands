@@ -39,11 +39,13 @@ export function useDesignCuts(
     brandId: string | undefined,
     designId: string | undefined,
     /**
-     * The revision on screen. Passed so the row is re-read when the film
-     * changes: staleness is "rendered from a prefix the design has moved off",
-     * so an edit is exactly what turns a rendered chip into a stale one.
+     * Whatever marks the revision on screen — the studio passes the project
+     * prefix, the content page the pointer's `updatedAt`. Only its CHANGING
+     * matters: the row is re-read when the film changes, because staleness is
+     * "rendered from a prefix the design has moved off", so an edit is exactly
+     * what turns a rendered chip into a stale one.
      */
-    projectPrefix?: string
+    revision?: string
 ): UseDesignCuts {
     const [cuts, setCuts] = useState<DesignCutsAnswer | null>(null);
     const [creating, setCreating] = useState(false);
@@ -71,7 +73,7 @@ export function useDesignCuts(
 
     useEffect(() => {
         void reload();
-    }, [reload, projectPrefix]);
+    }, [reload, revision]);
 
     const createCuts = useCallback(
         async (platforms?: string[]) => {

@@ -298,6 +298,45 @@ export function cutOfferSentence(plans: DesignCutPlan[]): string {
     return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/**
+ * Each platform's cut state, keyed by platform.
+ *
+ * ── Who asks ──────────────────────────────────────────────────────────────
+ * The CONTENT page, for its publish gate. A cut's film lands on that
+ * platform's variation `attachments`, so that destination's readiness is a
+ * question about the CUT — and "rendered, then edited" is the answer that
+ * matters, because the files are there either way. The content page has no
+ * other way to learn it: the pointer it holds (`designV3Ref`) describes the
+ * master, and staleness is derived from a comparison only the backend makes.
+ *
+ * ⚠️ Keyed by the cut's `platforms`, not by its key. The key is a platform
+ * today, but `platforms` is what a cut DECLARES it serves — two destinations
+ * can genuinely share one layout (a personal LinkedIn and a LinkedIn page) —
+ * and a gate keyed on the wrong one lets the second of them through. The key
+ * is the fallback for a cut that declares nothing.
+ *
+ * A platform served by more than one cut is stale if ANY of them is: the
+ * question being asked is "would publishing now ship a film the design has
+ * moved off", and one stale cut is enough for that to be yes.
+ */
+export function cutStatesByPlatform(
+    answer: DesignCutsAnswer | null | undefined
+): Partial<Record<Platform, CutState>> {
+    const out: Partial<Record<Platform, CutState>> = {};
+    for (const c of answer?.cuts ?? []) {
+        const key = (c?.key ?? "").trim();
+        if (!key) continue; // "" is the master's; it has no cut state.
+        const state = c.state ?? c.renderStatus ?? "pending";
+        const platforms = (c.platforms ?? []).length > 0 ? c.platforms! : [key as Platform];
+        for (const p of platforms) {
+            if (!p) continue;
+            if (out[p] === "stale") continue;
+            out[p] = state;
+        }
+    }
+    return out;
+}
+
 /** "3 cuts" / "1 cut" / "" — the marker the Designs list puts on a row. */
 export function cutCountLabel(cuts: { key?: string }[] | null | undefined): string {
     const n = (cuts ?? []).filter((c) => !!c?.key?.trim()).length;

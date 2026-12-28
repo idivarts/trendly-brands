@@ -4,11 +4,13 @@ import {
     designExportIsFree,
     designFormatLabel,
     designStatus,
+    expectedExportCount,
     exportCostWord,
     hasBeenSeen,
     isAuthoring,
     isCheckedOut,
     isRendering,
+    MAX_CAROUSEL_SLIDES,
     partialExport,
     resolveDesignGate,
     resolveExportGate,
@@ -376,7 +378,11 @@ describe("resolveExportGate", () => {
 // in, the rest were refunded. No surface had to draw this before.
 
 describe("partialExport", () => {
-    const scenes = [{}, {}, {}, {}, {}, {}];
+    // ⚠️ `kind: "slides"` on every one of these, and it is not decoration: a
+    // design with no kind IS a film, a film's export plan is one file however
+    // many scenes it has, and "slide 4 did not render" is not a sentence that
+    // can be true about one.
+    const carousel = { kind: "slides", scenes: [{}, {}, {}, {}, {}, {}] };
     const landed = [
         { index: 0 },
         { index: 1 },
@@ -384,15 +390,15 @@ describe("partialExport", () => {
     ];
 
     it("is nothing for a render that produced nothing", () => {
-        expect(partialExport({ renderStatus: "failed", scenes })).toBeNull();
+        expect(partialExport({ ...carousel, renderStatus: "failed" })).toBeNull();
     });
 
     it("is nothing for a render that did not fail", () => {
-        expect(partialExport({ renderStatus: "done", scenes, exports: landed })).toBeNull();
+        expect(partialExport({ ...carousel, renderStatus: "done", exports: landed })).toBeNull();
     });
 
     it("counts what landed and names what did not", () => {
-        const p = partialExport({ renderStatus: "failed", scenes, exports: landed })!;
+        const p = partialExport({ ...carousel, renderStatus: "failed", exports: landed })!;
         expect(p.landed).toBe(3);
         expect(p.expected).toBe(6);
         expect(p.missing).toEqual([4, 5, 6]);
@@ -402,8 +408,8 @@ describe("partialExport", () => {
 
     it("prefers the backend's own sentence, which knows which files failed", () => {
         const p = partialExport({
+            ...carousel,
             renderStatus: "failed",
-            scenes,
             exports: landed,
             renderError:
                 "Slides 4, 5 and 6 did not render. The other 3 are ready — try the export again.",
@@ -415,10 +421,10 @@ describe("partialExport", () => {
         // A silent correction is indistinguishable from never having been
         // refunded — and the refund clears chargedTokens, so there is no figure
         // left on the document to quote.
-        const derived = partialExport({ renderStatus: "failed", scenes, exports: landed })!;
+        const derived = partialExport({ ...carousel, renderStatus: "failed", exports: landed })!;
         const stated = partialExport({
+            ...carousel,
             renderStatus: "failed",
-            scenes,
             exports: landed,
             renderError: "Slides 4, 5 and 6 did not render.",
         })!;
@@ -434,8 +440,8 @@ describe("partialExport", () => {
         // cut had rendered.
         expect(
             partialExport({
+                ...carousel,
                 renderStatus: "failed",
-                scenes,
                 exports: [{ index: 0, cutKey: "instagram" }],
             })
         ).toBeNull();
@@ -443,6 +449,7 @@ describe("partialExport", () => {
 
     it("says one slide in the singular", () => {
         const p = partialExport({
+            kind: "slides",
             renderStatus: "failed",
             scenes: [{}, {}],
             exports: [{ index: 0 }],
@@ -451,11 +458,117 @@ describe("partialExport", () => {
         expect(p.line).toContain("Slide 2 did not render");
         expect(p.line).toContain("1 of 2 slide is ready");
     });
+
+    it("opens the derived sentence with a word, not a space", () => {
+        // `.trim()` used to bind to the second string literal of the
+        // concatenation instead of the whole sentence, so every derived detail
+        // began " Slide 4 …" — visible in status.detail.
+        const p = partialExport({ ...carousel, renderStatus: "failed", exports: landed })!;
+        expect(p.line).toBe(p.line.trim());
+        expect(p.line.startsWith("Slides 4, 5 and 6")).toBe(true);
+    });
+
+    // ── The export PLAN, not the scene list ──────────────────────────────
+    it("never calls a film's scenes slides", () => {
+        // A four-scene film renders as ONE file. Exported, edited, exported
+        // again and failed: failed WITH that one export still on it, because a
+        // failure does not clear exports. Read from the scene list this
+        // reported "slides 2, 3 and 4 did not render" about a film with no
+        // slides — and the label above it said "Some slides failed".
+        const film = {
+            renderStatus: "failed" as const,
+            scenes: [{}, {}, {}, {}],
+            exports: [{ index: 0 }],
+            renderError: "The render failed.",
+        };
+        expect(partialExport(film)).toBeNull();
+        expect(partialExport({ ...film, kind: "film" })).toBeNull();
+        const s = designStatus({ ...film, projectPrefix: "p" });
+        expect(s.text).toBe("Render failed");
+        expect(s.detail).toBe("The render failed.");
+    });
+
+    it("never calls a still's scenes slides either", () => {
+        expect(
+            partialExport({
+                kind: "still",
+                renderStatus: "failed",
+                scenes: [{}, {}, {}],
+                exports: [{ index: 0 }],
+            })
+        ).toBeNull();
+    });
+
+    it("caps the plan where the backend caps it", () => {
+        // CappedPlan drops everything past the tenth slide, so slides 11 and 12
+        // are never rendered, never charged — and can never be missing.
+        const twelve = { kind: "slides", scenes: Array.from({ length: 12 }, () => ({})) };
+        const p = partialExport({
+            ...twelve,
+            renderStatus: "failed",
+            exports: Array.from({ length: 7 }, (_, i) => ({ index: i })),
+        })!;
+        expect(p.expected).toBe(10);
+        expect(p.missing).toEqual([8, 9, 10]);
+        expect(p.line).toContain("7 of 10");
+    });
+
+    it("is nothing when every slide the plan asked for landed", () => {
+        // Ten of a twelve-scene carousel IS the whole plan. Counted against the
+        // scene list it read as two slides short.
+        expect(
+            partialExport({
+                kind: "slides",
+                scenes: Array.from({ length: 12 }, () => ({})),
+                renderStatus: "failed",
+                exports: Array.from({ length: 10 }, (_, i) => ({ index: i })),
+            })
+        ).toBeNull();
+    });
+
+    it("ignores a file at an index the plan never asked for", () => {
+        // exports_partial.go refuses an unplanned index outright; a file
+        // nobody planned says nothing about what is missing.
+        expect(
+            partialExport({
+                kind: "slides",
+                scenes: [{}, {}],
+                renderStatus: "failed",
+                exports: [{ index: 7 }],
+            })
+        ).toBeNull();
+    });
+});
+
+describe("expectedExportCount", () => {
+    it("is one file for a film, whatever its scenes", () => {
+        expect(expectedExportCount({ scenes: [{}, {}, {}, {}] })).toBe(1);
+        expect(expectedExportCount({ kind: "film", scenes: [{}, {}] })).toBe(1);
+    });
+
+    it("is one frame for a still", () => {
+        expect(expectedExportCount({ kind: "still", scenes: [{}, {}, {}] })).toBe(1);
+    });
+
+    it("is one file per slide for a carousel, capped", () => {
+        expect(expectedExportCount({ kind: "slides", scenes: [{}, {}, {}] })).toBe(3);
+        expect(
+            expectedExportCount({ kind: "slides", scenes: Array.from({ length: 14 }, () => ({})) })
+        ).toBe(MAX_CAROUSEL_SLIDES);
+    });
+
+    it("falls back to the still plan for a carousel whose scenes were never parsed", () => {
+        // slidePlans does exactly this rather than planning nothing: an empty
+        // plan would have the render report success with no files.
+        expect(expectedExportCount({ kind: "slides" })).toBe(1);
+        expect(expectedExportCount({ kind: "slides", scenes: [] })).toBe(1);
+    });
 });
 
 describe("designStatus on a partial export", () => {
     it("says some slides failed, not that the export produced nothing", () => {
         const s = designStatus({
+            kind: "slides",
             projectPrefix: "p",
             renderStatus: "failed",
             scenes: [{}, {}, {}],

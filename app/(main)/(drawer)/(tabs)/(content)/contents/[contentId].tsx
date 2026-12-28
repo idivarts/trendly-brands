@@ -42,6 +42,8 @@ import {
     contentStatusColors,
     isLockedStatus,
 } from "@/components/contents/types";
+import { cutStatesByPlatform } from "@/components/designs/design-cuts";
+import { useDesignCuts } from "@/components/designs/use-design-cuts";
 import { useSidebarCollapsed } from "@/components/drawer-layout/sidebar-collapsed-context";
 import AIChatPanel, { AIChatControls } from "@/components/shared/AIChatPanel";
 import { Focus, FocusArea } from "@/types/focus";
@@ -1074,6 +1076,25 @@ const CreateContentScreen = () => {
         return "current" as const;
     }, [seedItem?.designV3Ref]);
 
+    // ── And the same question about each CUT ─────────────────────────────
+    // `designRenderState` above is the MASTER's, derived from the pointer on
+    // this content. It says nothing about a per-platform cut, and a
+    // destination publishing its own cut's film is judged on that cut — so
+    // without this, three rendered cuts and one edit to the film published
+    // three stale films in silence, while a fourth destination still on the
+    // master was blocked for exactly the same staleness.
+    //
+    // Read from the cuts endpoint rather than derived here, because staleness
+    // is "rendered from a revision the design has moved off" and only the
+    // backend holds both halves of that comparison. The same row the studio's
+    // chips draw, so the two cannot disagree. Re-read when the film changes.
+    const { cuts: designCuts } = useDesignCuts(
+        selectedBrand?.id,
+        seedItem?.designV3Ref?.designId,
+        String(seedItem?.designV3Ref?.updatedAt ?? "")
+    );
+    const cutStates = useMemo(() => cutStatesByPlatform(designCuts), [designCuts]);
+
     const publishReadiness: PublishReadinessInput = useMemo(
         () => ({
             contentFormat: contentType,
@@ -1088,8 +1109,23 @@ const CreateContentScreen = () => {
             // the publisher runs rather than only the generic post. Without
             // this the modal refuses a publish the backend would make.
             variations,
+            // Which platforms this post still goes to. A variation outlives the
+            // target it was made for, and an orphaned one used to stand the
+            // content-tier gates down for a post it has nothing to do with.
+            targetPlatforms,
+            cutStates,
         }),
-        [contentType, attachments, caption, title, hashtags, designRenderState, variations]
+        [
+            contentType,
+            attachments,
+            caption,
+            title,
+            hashtags,
+            designRenderState,
+            variations,
+            targetPlatforms,
+            cutStates,
+        ]
     );
 
     // Guard the publish entry point. Three gates, in order of how early they can

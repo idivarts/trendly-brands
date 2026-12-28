@@ -183,15 +183,26 @@ const PublishModal: React.FC<PublishModalProps> = ({
     const waitingOn = useMemo(() => waitingOnSentence(perDestination), [perDestination]);
 
     /**
-     * Drop the destinations that cannot go out, and send to the rest.
+     * Take the destinations that cannot go out OFF the selection.
      *
-     * A post ready on some platforms and not others SHOULD be able to go out to
-     * the ready ones. The publish endpoint takes whatever destinations it is
-     * given and derives no subset of its own, so the subset is the selection —
-     * which makes this one press rather than a per-chip hunt. The blocked ones
-     * stay on the post and go out when whatever they are waiting on arrives.
+     * ⚠️ IT DOES NOT PUBLISH, and it cannot. `/publish` and `/schedule` accept
+     * no destination body: PublishNow reads `ct.Destinations` off the document
+     * and passes no `only` set, and the subset path in PublishContent exists
+     * for RetryPublish alone, which derives it server-side from the failed
+     * results (publishing/handlers.go). So the only subset this screen can
+     * make is the selection, and the selection IS the post's persisted
+     * `destinations` field — removing an account removes it from the post
+     * until someone selects it again.
+     *
+     * This was labelled "Post to the N that are ready" and its comment said the
+     * blocked ones "stay on the post and go out when whatever they are waiting
+     * on arrives". Both were false: the press called no publish at all, and it
+     * dropped the blocked accounts from a persisted field, so when a cut
+     * finally rendered there was no destination left to send it to. It now
+     * says what it does, and the user still presses Post now or Schedule
+     * afterwards — which keeps the irreversible step behind its own confirm.
      */
-    const dropBlocked = () => {
+    const deselectBlocked = () => {
         onDestinationsChange(readyDestinations(destinations, platformOptions, readiness));
     };
 
@@ -343,9 +354,13 @@ const PublishModal: React.FC<PublishModalProps> = ({
             ) : null}
 
             {/* ── Ready on some, waiting on others ─────────────────────────
-                The post can go out to the ones that are ready. Said with the
-                reason and with the one press that does it, rather than leaving
-                the user to work out which chip to deselect. */}
+                The post can go out to the ones that are ready, by taking the
+                rest off the selection — which is all this screen can do, since
+                the publish endpoint reads the post's own destination list (see
+                deselectBlocked). Said with the reason and with the one press
+                that does it, rather than leaving the user to work out which
+                chip to deselect — and said as REMOVAL, because that is what the
+                press performs and the accounts come off the post. */}
             {blockedCount > 0 && readyCount > 0 ? (
                 <View style={styles.partial}>
                     <FontAwesomeIcon icon={faTriangleExclamation} size={12} color={colors.orange} />
@@ -354,16 +369,26 @@ const PublishModal: React.FC<PublishModalProps> = ({
                             {readyCount === 1 ? "1 account is" : `${readyCount} accounts are`} ready
                             to go. {waitingOn}.
                         </Text>
+                        <Text style={styles.variationNoteText}>
+                            Removing {blockedCount === 1 ? "it" : "them"} takes{" "}
+                            {blockedCount === 1 ? "it" : "them"} off this post so the rest can go
+                            out now. Tap the account to put {blockedCount === 1 ? "it" : "them"}{" "}
+                            back.
+                        </Text>
                         <Pressable
-                            onPress={dropBlocked}
+                            onPress={deselectBlocked}
                             disabled={publishing}
                             style={({ pressed }) => [styles.partialBtn, pressed && styles.pressed]}
                             accessibilityRole="button"
-                            accessibilityLabel={`Post to the ${readyCount} that are ready and leave the rest`}
+                            accessibilityLabel={
+                                blockedCount === 1
+                                    ? "Remove the account that is not ready from this post"
+                                    : `Remove the ${blockedCount} accounts that are not ready from this post`
+                            }
                         >
                             <Text style={styles.partialBtnText}>
-                                Post to the {readyCount === 1 ? "one" : readyCount} that{" "}
-                                {readyCount === 1 ? "is" : "are"} ready
+                                Remove the {blockedCount === 1 ? "one" : blockedCount} that{" "}
+                                {blockedCount === 1 ? "isn't" : "aren't"} ready
                             </Text>
                         </Pressable>
                     </View>

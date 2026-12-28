@@ -11,6 +11,7 @@ import {
     cutOfferSentence,
     cutPlanLine,
     cutStateWords,
+    cutStatesByPlatform,
     cutsWorthShowing,
     missingCutPlans,
     shouldAskAboutCuts,
@@ -419,5 +420,72 @@ describe("cutFallbackName", () => {
         // PlanDesignCuts keeps an unknown platform deliberately: a destination
         // with no cut and no explanation is worse than a cut somebody reframes.
         expect(cutFallbackName("threads", [])).toBe("threads");
+    });
+});
+
+// ─── What the content page's publish gate asks ────────────────────────────────
+// A cut's film lands on its platform's variation attachments, so that
+// destination's readiness is a question about the CUT — and the content page
+// has no other way to learn it.
+
+describe("cutStatesByPlatform", () => {
+    it("keys every cut's DERIVED state by platform", () => {
+        const byPlatform = cutStatesByPlatform(threeCuts);
+        expect(byPlatform.instagram).toBe("stale");
+        expect(byPlatform.youtube).toBe("pending");
+    });
+
+    it("answers for every platform a cut declares, not just its key", () => {
+        // A personal LinkedIn and a LinkedIn page genuinely share one layout,
+        // and a gate keyed on the cut's key alone lets the second one through.
+        const byPlatform = cutStatesByPlatform(threeCuts);
+        expect(byPlatform.linkedin).toBe("rendering");
+        expect(byPlatform.linkedin_page).toBe("rendering");
+    });
+
+    it("draws the derived state over the stored one", () => {
+        // Instagram's stored renderStatus is "rendered"; it is stale, and only
+        // the derived field knows.
+        expect(cutStatesByPlatform(threeCuts).instagram).not.toBe("rendered");
+    });
+
+    it("falls back to the key, then to pending, for a cut that says less", () => {
+        const sparse = cutStatesByPlatform({ cuts: [{ key: "twitter", src: "cuts/twitter.html" }] });
+        expect(sparse.twitter).toBe("pending");
+        const stored = cutStatesByPlatform({
+            cuts: [{ key: "twitter", src: "cuts/twitter.html", renderStatus: "failed" }],
+        });
+        expect(stored.twitter).toBe("failed");
+    });
+
+    it("is empty for a design with no cuts, and for no answer at all", () => {
+        expect(cutStatesByPlatform({ cuts: [] })).toEqual({});
+        expect(cutStatesByPlatform(null)).toEqual({});
+        expect(cutStatesByPlatform(undefined)).toEqual({});
+    });
+
+    it("skips the master, which is not a cut", () => {
+        expect(cutStatesByPlatform({ cuts: [{ key: "", src: "index.html", state: "stale" }] })).toEqual(
+            {}
+        );
+    });
+
+    it("calls a platform stale when ANY cut serving it is", () => {
+        // The question is "would publishing now ship a film the design has
+        // moved off", and one stale cut is enough for that to be yes.
+        const both = cutStatesByPlatform({
+            cuts: [
+                { key: "a", src: "cuts/a.html", platforms: ["instagram"], state: "rendered" },
+                { key: "b", src: "cuts/b.html", platforms: ["instagram"], state: "stale" },
+            ],
+        });
+        expect(both.instagram).toBe("stale");
+        const reversed = cutStatesByPlatform({
+            cuts: [
+                { key: "b", src: "cuts/b.html", platforms: ["instagram"], state: "stale" },
+                { key: "a", src: "cuts/a.html", platforms: ["instagram"], state: "rendered" },
+            ],
+        });
+        expect(reversed.instagram).toBe("stale");
     });
 });

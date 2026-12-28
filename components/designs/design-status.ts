@@ -211,11 +211,50 @@ export const isPreviewing = (d: DesignStatusFields | null | undefined): boolean 
 export const hasBeenSeen = (d: DesignStatusFields | null | undefined): boolean =>
     (d?.previewFrames?.length ?? 0) > 0 || !!d?.renderUrl;
 
+/**
+ * The most slides one carousel may hold.
+ *
+ * Mirrors the backend's `MaxCarouselSlides` (design_export_plan.go) and the
+ * render worker's `MAX_CAROUSEL_SLIDES` (exports-plan.ts). It is Instagram's
+ * own limit and the binding one, and it is enforced where the export is
+ * PLANNED — so an eleventh slide is never rendered, never charged, and
+ * therefore can never be MISSING either.
+ */
+export const MAX_CAROUSEL_SLIDES = 10;
+
+/**
+ * How many files an export of this design will produce.
+ *
+ * ⚠️ THE EXPORT PLAN, not the scene list, and the difference is not academic.
+ * `PlanExports` (design_export_plan.go, mirrored in the render worker's
+ * exports-plan.ts) answers:
+ *
+ *   a film     one video of the whole timeline — one file, whatever its
+ *              scenes. A four-scene film produces ONE export, not four.
+ *   a still    one PNG.
+ *   slides     one file per top-level scene, then `CappedPlan` drops
+ *              everything past {@link MAX_CAROUSEL_SLIDES}. A design whose
+ *              scenes were never parsed falls back to the still plan — one
+ *              file, not none.
+ *
+ * Read from `scenes.length`, as this used to be, a four-scene film that had
+ * been exported and then failed a second export reported three of its
+ * "slides" as having not rendered — about a film that has no slides at all —
+ * and a twelve-scene carousel named slides 11 and 12 as failures when the plan
+ * never asked for them.
+ */
+export function expectedExportCount(d: DesignStatusFields | null | undefined): number {
+    if (readDesignKind(d?.kind) !== "slides") return 1;
+    const scenes = d?.scenes?.length ?? 0;
+    if (scenes === 0) return 1;
+    return Math.min(scenes, MAX_CAROUSEL_SLIDES);
+}
+
 /** A failed export that still landed some of its files. */
 export interface PartialExport {
-    /** How many files reached us. */
+    /** How many of the PLANNED files reached us. */
     landed: number;
-    /** How many the design should have produced, when that is knowable. */
+    /** How many the export plan asked for — see {@link expectedExportCount}. */
     expected: number;
     /** The slide numbers that did not render, as a person counts them (1-based). */
     missing: number[];
@@ -238,7 +277,18 @@ export interface PartialExport {
  * `renderError` first, always, because the backend wrote it knowing exactly
  * which files failed — the slide numbers in it are the authority. The derived
  * sentence is only for a document that carries no reason, and it counts the
- * missing slides from the exports' own indices against the scene count.
+ * missing slides from the exports' own indices against the EXPORT PLAN (see
+ * {@link expectedExportCount}).
+ *
+ * ── Why "failed with files on it" is not always partial ───────────────────
+ * A failed render does not clear the exports a previous one landed. So a film
+ * that rendered, was edited, and then failed its second export is `failed`
+ * WITH its one export still on it — and nothing was lost. Only a document
+ * whose landed files fall SHORT of the plan is partial, which is also the only
+ * state the backend's own partial-report endpoint will accept (exports_partial
+ * .go refuses a report in which every planned slide landed). Everything else
+ * is a plain failure and is drawn as one — which is what keeps a film or a
+ * still from ever being described in slides, having neither.
  *
  * ⚠️ IT NAMES NO FIGURE FOR THE REFUND, deliberately. The failed part of a
  * partial export is refunded, and the refund CLEARS `chargedTokens` — so by
@@ -258,27 +308,36 @@ export function partialExport(d: DesignStatusFields | null | undefined): Partial
         .filter((i): i is number => typeof i === "number");
     if (landedIdx.length === 0) return null;
 
-    const expected = d.scenes?.length ?? 0;
+    const expected = expectedExportCount(d);
+    // ⚠️ Counted against the PLAN, so a file at an index the plan never asked
+    // for counts for nothing — the same stance exports_partial.go takes when it
+    // refuses an unplanned index outright, and for the same reason: a file
+    // nobody planned says nothing about what is missing.
+    const have = new Set(landedIdx.filter((i) => i >= 0 && i < expected));
+    const landed = have.size;
+    // Nothing short of the plan: this is a plain failure, not a partial one.
+    // A film or a still lands here whenever a previous export's file is still
+    // on the document, which is the common case and must not be reported as
+    // slides that did not render.
+    if (landed === 0 || landed >= expected) return null;
+
     const missing: number[] = [];
-    if (expected > landedIdx.length) {
-        const have = new Set(landedIdx);
-        for (let i = 0; i < expected; i++) if (!have.has(i)) missing.push(i + 1);
-    }
+    for (let i = 0; i < expected; i++) if (!have.has(i)) missing.push(i + 1);
 
     const refundLine = "You have not been charged for the ones that failed.";
     const stated = d.renderError?.trim();
-    if (stated) return { landed: landedIdx.length, expected, missing, line: `${stated} ${refundLine}` };
+    if (stated) return { landed, expected, missing, line: `${stated} ${refundLine}` };
 
-    const landed = landedIdx.length;
-    const which = missing.length > 0 ? ` ${slideWords(missing)} did not render.` : "";
-    return {
-        landed,
-        expected,
-        missing,
-        line:
-            `${which} ${landed} of ${expected || landed} ${landed === 1 ? "slide is" : "slides are"} ` +
-            `ready — try the export again. ${refundLine}`.trim(),
-    };
+    // ⚠️ `.trim()` on the whole sentence, not on the last piece of it. Bound to
+    // the second literal it trimmed nothing that needed trimming and left the
+    // leading space of `which` in place, so every derived detail opened with a
+    // space: " Slide 4 did not render. …".
+    const which = missing.length > 0 ? `${slideWords(missing)} did not render. ` : "";
+    const line = (
+        `${which}${landed} of ${expected} ${landed === 1 ? "slide is" : "slides are"} ` +
+        `ready — try the export again. ${refundLine}`
+    ).trim();
+    return { landed, expected, missing, line };
 }
 
 /** "Slide 4" / "Slides 4 and 5" / "Slides 4, 5 and 6" — how a person says it. */

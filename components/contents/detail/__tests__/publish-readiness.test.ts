@@ -1,5 +1,7 @@
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import {
+    anyPlatformHasOwnCaption,
+    anyPlatformHasOwnMedia,
     contentPublishGates,
     destinationBlockMap,
     destinationReadiness,
@@ -465,5 +467,260 @@ describe("a platform still on the generic film inherits its problem", () => {
             designRenderState: "never",
         });
         expect(r[0].reason).toMatch(/not rendered/i);
+    });
+});
+
+// ─── Facebook carousels ───────────────────────────────────────────────────────
+// publishToFacebook has NO carousel branch: it reads firstVideoURL, then
+// firstImageURL, and posts that ONE item. Facebook nonetheless supports the
+// carousel FORMAT, so the post shows ready, reports `published`, and the Page
+// receives a single item with every other slide gone.
+
+describe("Facebook carousels", () => {
+    const dest = (platform: any, id = platform) => ({ socialAccountId: id, platform });
+    const carousel = (attachments: Attachment[]) => ({
+        ...base,
+        contentFormat: "carousel" as const,
+        attachments,
+    });
+
+    it("warns about an ALL-PHOTOGRAPH carousel, the commonest shape there is", () => {
+        // The case this file used to say nothing at all about: the branch was
+        // guarded on `videos.length > 0`, so six photographs to a Page were
+        // green and ready, and the Page got one photograph.
+        const w = destinationWarnings([dest("facebook")], carousel([img, img, img, img, img, img]));
+        expect(w).toHaveLength(1);
+        expect(w[0].platform).toBe("facebook");
+        expect(w[0].message).toMatch(/does not post carousels/i);
+        expect(w[0].message).toMatch(/slide 1/);
+        expect(w[0].message).toMatch(/other 5 slides/);
+    });
+
+    it("names the motion slide when there is one, which is what Facebook picks", () => {
+        // firstVideoURL is tested BEFORE firstImageURL, so the one item that
+        // goes out is the first motion slide.
+        const w = destinationWarnings([dest("facebook")], carousel([img, img, vid, img]));
+        expect(w[0].message).toMatch(/slide 3/);
+        expect(w[0].message).toMatch(/other 3 slides/);
+    });
+
+    it("says 'slide' in the singular when only one is left behind", () => {
+        const w = destinationWarnings([dest("facebook")], carousel([img, img]));
+        expect(w[0].message).toMatch(/other 1 slide will not be posted/);
+    });
+
+    it("stays silent below two slides, which is a content-tier gate's problem", () => {
+        // A warning beside a block reads as if the post were going out.
+        expect(destinationWarnings([dest("facebook")], carousel([img]))).toEqual([]);
+        expect(contentPublishGates(carousel([img]))).toHaveLength(1);
+    });
+
+    it("says nothing about Facebook on a format that is not a carousel", () => {
+        expect(
+            destinationWarnings([dest("facebook")], { ...base, contentFormat: "post", attachments: [img] })
+        ).toEqual([]);
+    });
+
+    it("does not block — the publish succeeds, differently", () => {
+        expect(destinationBlockMap([dest("facebook")], {}, carousel([img, img, img])).size).toBe(0);
+    });
+
+    it("counts the slides the destination is actually getting", () => {
+        // Facebook on its own cut has its own slide count, so the numbers have
+        // to be counted on the files that platform is getting.
+        const w = destinationWarnings([dest("facebook")], {
+            ...carousel([img, img, img, img, img, img]),
+            variations: [
+                {
+                    platform: "facebook" as const,
+                    attachments: [img, img],
+                    overriddenFields: ["attachments" as const],
+                },
+            ],
+        });
+        expect(w[0].message).toMatch(/other 1 slide will not be posted/);
+    });
+});
+
+// ─── A cut of its own has a staleness of its own ──────────────────────────────
+// `designRenderState` is the MASTER's. A destination publishing its own cut's
+// film is judged on that CUT, and the content-tier gate stands down for the
+// whole post as soon as any variation overrides attachments — so without a
+// per-cut answer, every rendered cut published a film from a revision the
+// design had moved off, in silence.
+
+describe("a destination on its own cut is judged on that cut", () => {
+    const dest = (platform: any, id = platform) => ({ socialAccountId: id, platform });
+    const cutFilm: Attachment = { type: "video", playUrl: "https://x/cut.mp4" };
+
+    /** Three rendered cuts, master never rendered, and a fourth platform on the master. */
+    const withCuts = (cutStates: any) => ({
+        ...base,
+        contentFormat: "reel" as const,
+        attachments: [] as Attachment[],
+        designRenderState: "never" as const,
+        cutStates,
+        variations: ["instagram", "youtube", "linkedin"].map((platform) => ({
+            platform: platform as any,
+            attachments: [cutFilm],
+            overriddenFields: ["attachments" as const],
+        })),
+    });
+
+    it("blocks a destination whose cut was rendered and then edited", () => {
+        const input = withCuts({ instagram: "stale", youtube: "rendered", linkedin: "rendered" });
+        const r = destinationReadiness(
+            [dest("instagram"), dest("youtube"), dest("linkedin")],
+            {},
+            input
+        );
+        expect(r[0].ready).toBe(false);
+        expect(r[0].reason).toMatch(/changed since/i);
+        expect(r[1].ready).toBe(true);
+        expect(r[2].ready).toBe(true);
+    });
+
+    it("blocks every stale cut, and says the same thing the master's gate says", () => {
+        const input = withCuts({ instagram: "stale", youtube: "stale", linkedin: "stale" });
+        const m = destinationBlockMap(
+            [dest("instagram"), dest("youtube"), dest("linkedin")],
+            {},
+            input
+        );
+        expect(m.size).toBe(3);
+        expect(new Set(m.values()).size).toBe(1);
+    });
+
+    it("blocks nothing extra for a cut mid-render or one whose render failed", () => {
+        // Those still have whatever file they had. Refusing them would refuse a
+        // publish the backend would happily make.
+        const m = destinationBlockMap(
+            [dest("instagram"), dest("youtube")],
+            {},
+            withCuts({ instagram: "rendering", youtube: "failed" })
+        );
+        expect(m.size).toBe(0);
+    });
+
+    it("leaves a destination still on the MASTER blocked by the master's state", () => {
+        // The asymmetry that gave this away: the fourth destination was
+        // refused for exactly the staleness the other three were waved
+        // through on.
+        const r = destinationReadiness(
+            [dest("facebook")],
+            {},
+            withCuts({ instagram: "rendered" })
+        );
+        expect(r[0].mediaOrigin).toBe("generic");
+        expect(r[0].ready).toBe(false);
+        expect(r[0].reason).toMatch(/not rendered/i);
+    });
+
+    it("behaves exactly as before when no cut state is known", () => {
+        const r = destinationReadiness(
+            [dest("instagram"), dest("youtube")],
+            {},
+            withCuts(undefined)
+        );
+        expect(r.every((x) => x.ready)).toBe(true);
+    });
+
+    it("says nothing about a cut on a text post, which has no film", () => {
+        const m = destinationBlockMap([dest("twitter")], {}, {
+            ...base,
+            contentFormat: "text" as const,
+            cutStates: { twitter: "stale" },
+            variations: [
+                {
+                    platform: "twitter" as const,
+                    attachments: [],
+                    overriddenFields: ["attachments" as const],
+                },
+            ],
+        });
+        expect(m.size).toBe(0);
+    });
+});
+
+// ─── A variation outlives the target it was made for ──────────────────────────
+// Removing a platform from a post does not delete its variation document.
+
+describe("the content gates read only the TARGETED platforms' variations", () => {
+    const dest = (platform: any, id = platform) => ({ socialAccountId: id, platform });
+    const igFilm: Attachment = { type: "video", playUrl: "https://x/ig.mp4" };
+
+    /** A YouTube-only post whose master never rendered, with an orphaned IG variation. */
+    const orphaned = {
+        ...base,
+        contentFormat: "reel" as const,
+        attachments: [] as Attachment[],
+        designRenderState: "never" as const,
+        targetPlatforms: ["youtube" as const],
+        variations: [
+            {
+                platform: "instagram" as const,
+                attachments: [igFilm],
+                overriddenFields: ["attachments" as const],
+            },
+        ],
+    };
+
+    it("keeps the actionable content-tier message a leftover variation used to swallow", () => {
+        // Nothing wrong published — YouTube was still blocked per destination —
+        // but "Render your film before publishing", said before the modal even
+        // opens, was lost.
+        const g = contentPublishGates(orphaned);
+        expect(g).toHaveLength(1);
+        expect(g[0].message).toMatch(/render your film/i);
+        expect(anyPlatformHasOwnMedia(orphaned)).toBe(false);
+    });
+
+    it("stands the gate down again once the post targets that platform", () => {
+        const targeted = { ...orphaned, targetPlatforms: ["youtube" as const, "instagram" as const] };
+        expect(anyPlatformHasOwnMedia(targeted)).toBe(true);
+        expect(contentPublishGates(targeted)).toEqual([]);
+    });
+
+    it("scopes the caption question the same way", () => {
+        const noCaption = {
+            ...base,
+            caption: "",
+            hashtags: "",
+            contentFormat: "post" as const,
+            attachments: [img],
+            targetPlatforms: ["youtube" as const],
+            variations: [
+                {
+                    platform: "instagram" as const,
+                    caption: "Instagram's own words",
+                    overriddenFields: ["caption" as const],
+                },
+            ],
+        };
+        expect(anyPlatformHasOwnCaption(noCaption)).toBe(false);
+        expect(contentPublishGates(noCaption)[0].message).toMatch(/add a caption/i);
+        expect(
+            anyPlatformHasOwnCaption({
+                ...noCaption,
+                targetPlatforms: ["youtube" as const, "instagram" as const],
+            })
+        ).toBe(true);
+    });
+
+    it("reads every variation when it was not told what the post targets", () => {
+        // Absent is every caller that predates this, and they must behave
+        // exactly as they did.
+        expect(anyPlatformHasOwnMedia({ ...orphaned, targetPlatforms: undefined })).toBe(true);
+        expect(anyPlatformHasOwnMedia({ ...orphaned, targetPlatforms: [] })).toBe(true);
+        expect(contentPublishGates({ ...orphaned, targetPlatforms: undefined })).toEqual([]);
+    });
+
+    it("still merges a chosen destination's own variation, targeted or not", () => {
+        // A destination is an account somebody picked, and the backend's
+        // EffectiveForPlatform merges its variation whatever `platforms` says.
+        // Scoping that too would gate a publish the publisher would make.
+        const own = effectiveForDestination("instagram", orphaned, {});
+        expect(own.mediaOrigin).toBe("own");
+        expect(destinationReadiness([dest("instagram")], {}, orphaned)[0].ready).toBe(true);
     });
 });
