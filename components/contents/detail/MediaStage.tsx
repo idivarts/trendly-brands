@@ -29,7 +29,7 @@ import { useAWSContext } from "@/shared-libs/contexts/aws-context.provider";
 import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attachment";
 import { IContentDesignV3Ref } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
 import DesignFilmFrame from "@/components/designs/DesignFilmFrame";
-import { filmToShow } from "@/components/contents/detail/design-v3";
+import { designMediaToShow } from "@/components/contents/detail/design-v3";
 import { pickMedia, pickMediaMulti, PickedAsset } from "@/shared-libs/utils/media-picker";
 import AssetPreviewModal from "@/shared-uis/components/carousel/asset-preview-modal";
 import Colors from "@/shared-uis/constants/Colors";
@@ -650,7 +650,12 @@ const MediaStage: React.FC<MediaStageProps> = ({
         // content type's ratio, which is what the design was created at.
         // Which of the two stand-ins for the film to draw, and why one
         // beats the other: components/contents/detail/design-v3.ts.
-        const show = filmToShow(ref);
+        // What this design produced, which is no longer always a film: a
+        // carousel draws its slides and a still draws an image. Keyed on the
+        // attachments the export wrote, with the URL as a backstop — the
+        // reasoning, and the MediaError 4 this prevents, is on
+        // designMediaToShow in design-v3.ts.
+        const show = designMediaToShow(ref, attachments, spec.multi);
         const aspect =
             ref.width && ref.height ? ref.width / ref.height : previewAspect(contentType);
         const w = Math.max(Math.min(stageWidth || MAX_PREVIEW_H * aspect, MAX_PREVIEW_H * aspect), 0);
@@ -683,7 +688,25 @@ const MediaStage: React.FC<MediaStageProps> = ({
 
         return (
             <>
-                {show.kind === "render" && w > 0 && h > 0 ? (
+                {show.kind === "slides" ? (
+                    /* A carousel shows every slide. Not editable: the design
+                       owns this media, so a slide is removed by changing the
+                       design, not by deleting a file the next export would
+                       put back. */
+                    renderSlides(false)
+                ) : show.kind === "photo" && w > 0 && h > 0 ? (
+                    /* A photograph, in an image element. A `<video>` pointed
+                       at a PNG decodes to nothing at all — see
+                       designMediaToShow. */
+                    <View style={[styles.v3Render, { width: w, height: h }]}>
+                        <Image
+                            source={{ uri: show.url }}
+                            style={styles.fill}
+                            resizeMode="contain"
+                            accessibilityLabel="This post's photograph"
+                        />
+                    </View>
+                ) : show.kind === "render" && w > 0 && h > 0 ? (
                     /* The RENDER wins over the player when there is one.
                        Both show the film, but only the render is the file
                        that publishes — so showing it is also the honest
