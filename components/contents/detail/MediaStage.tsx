@@ -334,12 +334,39 @@ const MediaStage: React.FC<MediaStageProps> = ({
                     return false;
                 }
 
+                // ⚠️ CLAMPED HERE, not only at the picker.
+                //
+                // `slots` goes to pickMediaMulti as its selectionLimit, and
+                // on native that is enough. On WEB it is not: expo-image-
+                // picker's web implementation ignores selectionLimit
+                // entirely — it only sets `multiple` on the <input> — so a
+                // brand on the web app could select fourteen files for an
+                // empty carousel and attach all fourteen. They would then be
+                // arranged, looked at, and quietly not published, because
+                // Instagram takes the first ten and ignores the rest without
+                // comment. The library path beside this one already clamps;
+                // this is the same rule on the upload path.
+                const room = Number.isFinite(slots) ? Math.max(slots, 0) : valid.length;
+                const takeable = valid.slice(0, room);
+                if (!takeable.length) {
+                    setError(
+                        `A carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides. Remove one to add another.`
+                    );
+                    return false;
+                }
+
                 setUploading(true);
-                const uploaded = await Promise.all(valid.map(uploadAndFile));
+                const uploaded = await Promise.all(takeable.map(uploadAndFile));
                 onAttachmentsChange([...attachments, ...uploaded]);
 
+                const overflow = valid.length - takeable.length;
+                if (overflow > 0) {
+                    setError(
+                        `Added ${takeable.length} — a carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides.`
+                    );
+                }
                 const skipped = picked.length - valid.length;
-                if (skipped > 0) {
+                if (skipped > 0 && overflow === 0) {
                     // "slides", not "images": one of them may have been a video.
                     setError(
                         `${skipped} ${skipped === 1 ? "slide was" : "slides were"} skipped — slides need ${spec.aspectLabel}.`

@@ -370,13 +370,35 @@ export function destinationWarnings(
             warn(
                 d.platform,
                 `${label} does not take video inside a carousel, so ${slideList(videos)} ` +
-                    `will be left out — it gets the ${images.length} photographs.`
+                    // ⚠️ CLAMPED. The unclamped count contradicted the very next
+                    // warning: 22 photographs + 1 video read "it gets the 22
+                    // photographs" directly above "LinkedIn takes 20 images".
+                    `will be left out — it gets ${Math.min(images.length, MAX_LINKEDIN_MULTI_IMAGE)} photographs.`
             );
         }
         if (images.length > MAX_LINKEDIN_MULTI_IMAGE && isLinkedIn(d.platform)) {
             warn(
                 d.platform,
                 `${label} takes ${MAX_LINKEDIN_MULTI_IMAGE} images — the rest will not be posted.`
+            );
+        }
+
+        // ⚠️ FACEBOOK HAS NO CAROUSEL BRANCH AT ALL on the backend —
+        // publishToFacebook tests firstVideoURL before firstImageURL, so a
+        // carousel holding any motion slide goes out as a SINGLE VIDEO POST
+        // of that one slide, with every photograph gone, and nothing logged.
+        //
+        // That is not new, but this change made it reachable: until a
+        // carousel could hold video, the same post went out as the first
+        // photograph. Building Facebook a carousel path is out of scope here
+        // (the settled decision is to leave Facebook carousels alone), so the
+        // honest move is to say so before the press rather than after.
+        if (d.platform === PlatformEnum.Facebook && videos.length > 0) {
+            warn(
+                d.platform,
+                `${label} does not post carousels — it will publish ${slideList(videos.slice(0, 1))} ` +
+                    `on its own, and the other ${children.length - 1} ` +
+                    `${children.length - 1 === 1 ? "slide" : "slides"} will not be posted.`
             );
         }
 
