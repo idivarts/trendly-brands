@@ -1,6 +1,6 @@
 import PageHeader from "@/components/ui/page-header";
+import MenuDrawerButton from "@/components/menu/MenuDrawerButton";
 import { useBrandContext } from "@/contexts/brand-context.provider";
-import { useBreakpoints } from "@/hooks";
 import AppLayout from "@/layouts/app-layout";
 import Colors from "@/shared-uis/constants/Colors";
 import { fs, lh } from "@/constants/Typography";
@@ -68,7 +68,6 @@ interface DesignRow extends DesignStatusFields {
 const DesignStudioIndex = () => {
     const theme = useTheme();
     const colors = Colors(theme);
-    const { xl } = useBreakpoints();
     const styles = useStyles(colors);
     const { selectedBrand } = useBrandContext();
     const brandId = selectedBrand?.id;
@@ -225,9 +224,11 @@ const DesignStudioIndex = () => {
             <PageHeader
                 title="Design Studio"
                 subtitle="Every design you've made, linked to a post or standing on its own"
-                showBackButton={!xl}
+                /* A tab root has nothing behind it to go back to. */
+                showBackButton={false}
                 mobileActions="all"
                 actionButtons={actionButtons}
+                rightComponent={<MenuDrawerButton />}
             />
             {designs === null && failed ? (
                 // Nothing loaded AND the read failed: a retry, not an

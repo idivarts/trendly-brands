@@ -1,11 +1,13 @@
 import AccountLockedBanner from "@/components/billing/AccountLockedBanner";
 import RestoreConflictModal from "@/components/billing/RestoreConflictModal";
 import DrawerMenuContent from "@/components/drawer-layout/DrawerMenuContent";
+import MenuDrawer from "@/components/menu/MenuDrawer";
 import {
     SidebarCollapsedProvider,
     useSidebarCollapsed,
 } from "@/components/drawer-layout/sidebar-collapsed-context";
 import { InboxUnreadProvider } from "@/contexts/inbox-unread-context.provider";
+import { MenuDrawerProvider } from "@/contexts/menu-drawer-context.provider";
 import OTAUpdateGate from "@/contexts/ota-update-gate";
 import { useBreakpoints } from "@/hooks";
 import { BrandProtectedScreen } from "@/layouts/protected";
@@ -66,6 +68,14 @@ const DrawerLayoutInner = () => {
                 <RestoreConflictModal />
                 <Stack screenOptions={{ headerShown: false }} />
             </CustomDrawerWrapper>
+            {/* A sibling of the wrapper, not one of its children: that puts it
+                in the same stacking context as the brand-switcher drawer, so
+                "menu below switcher, both above the tab bar" is a pair of
+                zIndex values rather than a guess about nesting. Mounted once
+                here rather than per screen — one open/close state for the five
+                headers that trigger it, and it outlives the navigation it
+                starts. Renders null on xl. */}
+            <MenuDrawer />
             <OTAUpdateGate />
         </BrandProtectedScreen>
     );
@@ -74,7 +84,9 @@ const DrawerLayoutInner = () => {
 const DrawerLayout = () => (
     <SidebarCollapsedProvider>
         <InboxUnreadProvider>
-            <DrawerLayoutInner />
+            <MenuDrawerProvider>
+                <DrawerLayoutInner />
+            </MenuDrawerProvider>
         </InboxUnreadProvider>
     </SidebarCollapsedProvider>
 );
