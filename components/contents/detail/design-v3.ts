@@ -173,3 +173,78 @@ export function renderedFilmKey(
     if (urls.every((u) => u === "")) return "";
     return urls.join("\u0000");
 }
+
+/**
+ * What a post should SHOW for a design that is NOT a film.
+ *
+ * `filmToShow` above answers for one video and knows only two URLs. A design
+ * is now a film, a photograph or a carousel of slides, and the three do not
+ * draw the same way:
+ *
+ *   slides  — one tile per slide. A carousel's second-to-last slide is as
+ *             much the post as its first; drawing one file and calling it
+ *             "the film" hides the rest of the work.
+ *   photo   — an image element. ⚠️ A still's render URL ends in `.png`, and
+ *             an HTML `<video>` pointed at a PNG fails to decode with
+ *             MediaError 4 and renders NOTHING — so the photograph the user
+ *             just exported does not appear on the post at all. That is not
+ *             hypothetical: it is what dev did before this function existed.
+ *   render  — the MP4, as before.
+ *
+ * Decided from the ATTACHMENTS, not from the design's kind: the attachments
+ * are what publishes, so showing them is the same honesty argument
+ * `filmToShow` makes for preferring the render over the player. The URL
+ * extension is only a backstop for a design whose render landed while its
+ * attachments had not been written yet — without it, that window draws the
+ * broken player again.
+ */
+export type DesignMediaToShow =
+    | { kind: "slides" }
+    | { kind: "photo"; url: string }
+    | { kind: "render"; url: string }
+    | { kind: "player"; url: string }
+    | { kind: "nothing" };
+
+const IMAGE_URL_RE = /\.(png|jpe?g|webp|gif|avif|heic)(\?|#|$)/i;
+
+/** urlLooksLikeAnImage is the backstop, not the decision. See above. */
+export function urlLooksLikeAnImage(url: string | undefined): boolean {
+    return !!url && IMAGE_URL_RE.test(url);
+}
+
+export function designMediaToShow(
+    ref: { renderUrl?: string; previewUrl?: string } | null | undefined,
+    attachments: { type?: string; imageUrl?: string; playUrl?: string; appleUrl?: string }[]
+        | null
+        | undefined,
+    multi: boolean
+): DesignMediaToShow {
+    const atts = (attachments ?? []).filter(
+        (a) => !!(a?.imageUrl || a?.playUrl || a?.appleUrl)
+    );
+
+    // A carousel draws every slide it has, even one, because the strip is
+    // also what says "this is a carousel" — a lone tile in a strip reads as
+    // an unfinished carousel, where a lone full-bleed frame reads as a post.
+    if (multi && atts.length > 0) return { kind: "slides" };
+
+    // Keyed on the URL that exists, not on `type`: an attachment typed
+    // "video" with no URL yet is not media, and one typed "image" whose only
+    // URL is a playUrl is a video whatever it calls itself. Same precedence
+    // as publish-readiness' carouselChildren, so the stage and the gate
+    // cannot disagree about what a single export is.
+    if (atts.length === 1) {
+        const a = atts[0];
+        if (a.imageUrl && !a.playUrl) return { kind: "photo", url: a.imageUrl };
+        const url = a.playUrl || a.appleUrl;
+        if (url) return { kind: "render", url };
+    }
+
+    if (ref?.renderUrl) {
+        return urlLooksLikeAnImage(ref.renderUrl)
+            ? { kind: "photo", url: ref.renderUrl }
+            : { kind: "render", url: ref.renderUrl };
+    }
+    if (ref?.previewUrl) return { kind: "player", url: ref.previewUrl };
+    return { kind: "nothing" };
+}
