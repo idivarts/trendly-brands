@@ -26,6 +26,36 @@ export interface MediaSpec {
     aspectRange?: { min: number; max: number };
     /** Whether a (script) editor is shown for this type. */
     hasScript: boolean;
+    /**
+     * Whether ONE post of this type may hold images and videos together.
+     *
+     * ⚠️ Only a carousel can, and only on Instagram — which is also the only
+     * reason this is not simply `kind`. `kind` answers "what is the canonical
+     * medium here", which drives the nouns, the section label and the aspect
+     * message; it reads "image" for a carousel and that stays right. What it
+     * could not answer is "may a video go in a slot", and the Media Stage was
+     * asking it that: `pickMediaMulti(spec.kind === "video" ? "video" :
+     * "image")` meant the picker would not even SHOW a video file for a
+     * carousel, so a motion slide could not be added by hand at all.
+     *
+     * The strip, the preview modal and the publish pipeline were all already
+     * able to carry one. This flag is the gate that was shut.
+     */
+    mixedMedia?: boolean;
+    /**
+     * The most assets this post may hold, where there is a limit.
+     *
+     * ⚠️ TEN IS INSTAGRAM'S CAROUSEL LIMIT and it is the binding one — every
+     * other surface that takes a carousel takes more (LinkedIn 20). The API
+     * publishes the first ten children and ignores the rest IN SILENCE, so an
+     * eleventh slide is not an error anybody sees: it is a slide the user
+     * arranged, looked at, and never published. Enforced at the picker so it
+     * is never added, rather than discovered at publish.
+     *
+     * Mirrors MaxInstagramCarousel in the backend's publishing/carousel.go and
+     * MaxCarouselSlides in design/exports_still.go.
+     */
+    maxAssets?: number;
 }
 
 // Portrait 9:16 ≈ 0.5625; allow 0.50–0.65.
@@ -71,8 +101,14 @@ export const MEDIA_SPEC: Record<ContentType, MediaSpec> = {
         multi: true,
         aspectLabel: "1:1 or 4:5",
         aspectRatios: ["1:1", "4:5"],
+        // The SAME range for a video slide as for a photograph, deliberately:
+        // Instagram crops every child of a carousel to the FIRST one's aspect
+        // ratio, so a 9:16 clip dropped among 1:1 photographs is not a tall
+        // slide, it is a cropped one.
         aspectRange: SQUARE_TO_45,
         hasScript: false,
+        mixedMedia: true,
+        maxAssets: 10,
     },
     story: {
         kind: "image",
@@ -150,6 +186,48 @@ export function designKindForContentType(type: ContentType): DesignKind {
     }
 }
 
+/**
+ * What the file picker and the library panel may offer for this content type.
+ *
+ * ⚠️ NOT `spec.kind`. The Media Stage used to ask the picker for
+ * `spec.kind === "video" ? "video" : "image"`, and for a carousel that reads
+ * "image" — so the native gallery would not even SHOW a video file, and a
+ * motion slide could not be added by hand at all. Everything downstream was
+ * already able to carry one: the slide strip renders a VideoSurface tile, the
+ * preview modal takes a video url, the upload path records a video asset and
+ * starts ingest, and (as of A4) the publisher builds an Instagram video child
+ * container for it. The picker was the one shut gate.
+ *
+ * "all" rather than ["image","video"] because that is the media-picker's own
+ * vocabulary; `acceptedAssetKinds` gives the list form, for the library panel.
+ */
+export function pickerMediaType(type: ContentType): "image" | "video" | "all" {
+    const spec = MEDIA_SPEC[type];
+    if (spec.mixedMedia) return "all";
+    return spec.kind === "video" ? "video" : "image";
+}
+
+/** The asset kinds the brand library may offer for this content type. */
+export function acceptedAssetKinds(type: ContentType): ("image" | "video")[] {
+    const spec = MEDIA_SPEC[type];
+    if (spec.mixedMedia) return ["image", "video"];
+    return [spec.kind === "video" ? "video" : "image"];
+}
+
+/**
+ * How many more assets this content may take, given what it already holds.
+ *
+ * Returns Infinity where there is no cap — every type but the carousel, whose
+ * tenth slide is Instagram's last. The caller uses it as a selection limit so
+ * the eleventh is never PICKED; the alternative is a user arranging eleven
+ * slides and publishing ten, with the API dropping one in silence.
+ */
+export function remainingAssetSlots(type: ContentType, current: number): number {
+    const max = MEDIA_SPEC[type].maxAssets;
+    if (max === undefined) return Number.POSITIVE_INFINITY;
+    return Math.max(0, max - current);
+}
+
 export function parseAspectRatio(ratio: string): [number, number] {
     const [w, h] = ratio.split(":").map(Number);
     return [w, h];
@@ -222,13 +300,22 @@ function ratioLabel(width: number, height: number): string {
 export function aspectError(
     type: ContentType,
     width?: number,
-    height?: number
+    height?: number,
+    /**
+     * What was actually picked, where it may differ from `spec.kind`.
+     *
+     * Only a carousel needs it: its `kind` is "image", so a rejected video
+     * slide read "That image is 9:16" — about a video. Omitted everywhere
+     * else, where the type has exactly one medium and `spec.kind` is it.
+     */
+    picked?: "image" | "video"
 ): string | null {
     const spec = MEDIA_SPEC[type];
     if (!spec.aspectRange || !width || !height) return null;
     const r = width / height;
     if (r < spec.aspectRange.min || r > spec.aspectRange.max) {
-        return `That ${spec.kind} is ${ratioLabel(width, height)}. ${type[0].toUpperCase() + type.slice(1)} needs ${spec.aspectLabel}. Please use a ${spec.aspectLabel} asset.`;
+        const noun = picked ?? spec.kind;
+        return `That ${noun} is ${ratioLabel(width, height)}. ${type[0].toUpperCase() + type.slice(1)} needs ${spec.aspectLabel}. Please use a ${spec.aspectLabel} asset.`;
     }
     return null;
 }
