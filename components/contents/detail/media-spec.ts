@@ -1,4 +1,5 @@
 import { ContentType } from "@/components/content-calendar/types";
+import { type DesignKind } from "@/components/designs/design-status";
 
 /**
  * Per-content-type media rules. Drives the Media Stage UI: what can be uploaded
@@ -116,6 +117,37 @@ export function canonicalSize(type: ContentType): { width: number; height: numbe
     return rw <= rh
         ? { width: 1080, height: Math.round((1080 * rh) / rw) }
         : { width: Math.round((1080 * rw) / rh), height: 1080 };
+}
+
+/**
+ * What a design made for this content type IS: a film, a still, or slides.
+ *
+ * ── Why it lives next to canonicalSize and not in the caller ──────────────
+ * The two answers have to agree. A carousel laid out on a reel's canvas is a
+ * carousel Instagram will crop, and a still exported from a design that
+ * thinks it is a film is an MP4 where a JPEG was wanted. Derived from the
+ * same value, in the same file, they cannot drift apart — which they would
+ * the first time one of them was special-cased at a call site.
+ *
+ * Mirrors DesignKindForContentFormat in the backend's design_shape.go, which
+ * exists for the same reason and says so in the same words. Keep the two in
+ * step: this one decides what is CREATED, and the backend's decides what a
+ * post made FROM a design is.
+ *
+ * A format with no opinion — live, text, which have no media at all — is a
+ * film, which is what a design made for one would have been before any of
+ * this existed.
+ */
+export function designKindForContentType(type: ContentType): DesignKind {
+    switch (type) {
+        case "post":
+        case "story":
+            return "still";
+        case "carousel":
+            return "slides";
+        default:
+            return "film";
+    }
 }
 
 export function parseAspectRatio(ratio: string): [number, number] {

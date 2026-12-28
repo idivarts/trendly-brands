@@ -4,10 +4,17 @@ import { useBreakpoints } from "@/hooks";
 import AppLayout from "@/layouts/app-layout";
 import Colors from "@/shared-uis/constants/Colors";
 import { fs, lh } from "@/constants/Typography";
-import { designFormatLabel, designStatus, type DesignStatusFields } from "@/components/designs/design-status";
+import {
+    designFormatLabel,
+    designKindLabel,
+    designStatus,
+    normalizeDesignKind,
+    type DesignKind,
+    type DesignStatusFields,
+} from "@/components/designs/design-status";
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import Toaster from "@/shared-uis/components/toaster/Toaster";
-import { faFilm, faPlus } from "@fortawesome/free-solid-svg-icons";
+import { faFilm, faImage, faImages, faPlus } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useTheme } from "@react-navigation/native";
 import { router, useFocusEffect } from "expo-router";
@@ -25,6 +32,20 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "
  * A design may or may not be linked to a content. Both appear here; the link
  * is shown when it exists, and its absence is normal rather than a defect.
  */
+
+/**
+ * The icon for each kind.
+ *
+ * Keyed by the NORMALISED kind, never the raw field: it is absent on every
+ * design made before photos and carousels, so a lookup on the raw value would
+ * return undefined and hand FontAwesomeIcon an `icon` prop it cannot draw —
+ * for every design a brand currently has.
+ */
+const KIND_ICONS: Record<DesignKind, typeof faFilm> = {
+    film: faFilm,
+    still: faImage,
+    slides: faImages,
+};
 
 /** A design as the list endpoint returns it. */
 interface DesignRow extends DesignStatusFields {
@@ -146,14 +167,24 @@ const DesignStudioIndex = () => {
                     accessibilityLabel={`Open ${item.name}`}
                 >
                     <View style={styles.cardIcon}>
-                        <FontAwesomeIcon icon={faFilm} size={16} color={colors.primary} />
+                        {/* The icon says what it IS before the meta line spells
+                            it out, which is the only thing that distinguishes a
+                            carousel from a photo post at a glance: they share a
+                            canvas, so the 1080×1080 beside them is identical. */}
+                        <FontAwesomeIcon icon={KIND_ICONS[normalizeDesignKind(item.kind)]} size={16} color={colors.primary} />
                     </View>
                     <View style={styles.cardBody}>
                         <Text style={styles.cardTitle} numberOfLines={1}>
                             {item.name || "Untitled design"}
                         </Text>
                         <Text style={styles.cardMeta} numberOfLines={1}>
-                            {designFormatLabel(item)}
+                            {/* Leading the meta line rather than taking a tag of
+                                its own: the kind is a fact about the design, and
+                                the one tag in this row is its STATUS. A second
+                                chip beside "Rendering…" would read as a second
+                                thing happening. */}
+                            {designKindLabel(item)}
+                            {designFormatLabel(item) ? ` · ${designFormatLabel(item)}` : ""}
                             {item.contentId ? " · linked to a post" : ""}
                         </Text>
                     </View>

@@ -28,6 +28,7 @@ import { loadLayout, saveLayout } from "@/components/designs/studio-panes-store"
 import { type Window as ClipWindow } from "@/components/designs/timeline-drag";
 import {
     designAspect,
+    designKindLabel,
     designStatus,
     checkedOutLine,
     hasBeenSeen,
@@ -1473,11 +1474,24 @@ const DesignDetail = () => {
                 title={design?.name || (loadedOnce ? "Design" : "Loading…")}
                 onTitleChange={rename}
                 subtitle={
-                    loadedOnce
-                        ? status.bad
-                            ? status.text
-                            : status.detail
-                        : "Fetching this design — what you can see is not final yet."
+                    design
+                        ? /*
+                           * What it IS, then what it is doing. A design's canvas
+                           * does not say which: a photo post and a carousel of
+                           * photos are both 1080×1080, and the whole difference
+                           * is how many files come out at the end.
+                           *
+                           * Only with a `design` in hand, not merely `loadedOnce`
+                           * — the label reads an ABSENT kind as "Video", which is
+                           * right for a design that predates the field and a lie
+                           * for one nobody has read yet.
+                           */
+                          `${designKindLabel(design)} · ${status.bad ? status.text : status.detail}`
+                        : loadedOnce
+                          ? status.bad
+                              ? status.text
+                              : status.detail
+                          : "Fetching this design — what you can see is not final yet."
                 }
                 showBackButton
                 mobileActions="all"

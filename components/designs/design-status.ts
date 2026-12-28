@@ -11,6 +11,44 @@
  * and inspector-tabs modules.
  */
 
+/**
+ * What a design IS, and how to read it, come from the shared mirror of the
+ * backend model — NOT from a copy kept here.
+ *
+ * They were briefly declared in this file, which is how a mirror stops
+ * mirroring: the union and the fallback have to match design_shape.go exactly,
+ * and two declarations of them drift the first time the backend gains a kind.
+ * Re-exported rather than merely imported so the screens in this folder keep
+ * one import, and so a reader of this file still finds the rule it depends on.
+ */
+export {
+    normalizeDesignKind,
+    type DesignKind,
+} from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+
+import {
+    normalizeDesignKind as readDesignKind,
+    type DesignKind as Kind,
+} from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+
+/**
+ * What the header and the list rows call it, in the user's words.
+ *
+ * Not the backend's words. "film", "still" and "slides" are the export
+ * pipeline's vocabulary; what the user made is a Video, a Photo or a
+ * Carousel, which is also what the content type beside it says.
+ */
+export const DESIGN_KIND_LABELS: Record<Kind, string> = {
+    film: "Video",
+    still: "Photo",
+    slides: "Carousel",
+};
+
+/** "Video" | "Photo" | "Carousel", for anything carrying a kind — or none. */
+export function designKindLabel(d: { kind?: string } | null | undefined): string {
+    return DESIGN_KIND_LABELS[readDesignKind(d?.kind)];
+}
+
 export type DesignRenderStatus = "queued" | "rendering" | "done" | "failed";
 export type DesignAuthorStatus = "queued" | "writing" | "done" | "failed";
 export type DesignPreviewStatus = "queued" | "running" | "done" | "failed";
@@ -23,6 +61,15 @@ export interface DesignPreviewFrame {
 
 /** The shape these rules need. Both screens' row/detail types satisfy it. */
 export interface DesignStatusFields {
+    /**
+     * What this design is — see {@link DesignKind}.
+     *
+     * Optional because it is ABSENT on every design made before photos and
+     * carousels existed, and the backend omits it for a film. Never read it
+     * directly: `designKindLabel` / `normalizeDesignKind` are what turn the
+     * absence into "film", which is what those designs are.
+     */
+    kind?: string;
     format?: { width: number; height: number; fps: number };
     durationMs?: number;
     projectPrefix?: string;
