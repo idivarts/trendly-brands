@@ -64,6 +64,10 @@ import { useBreakpoints } from "@/hooks";
 import { LiveContent, LiveContentVariation } from "@/hooks/use-ai-chat";
 import { CaptionVariant, HashtagGroup, useAIGenerate } from "@/hooks/use-ai-generate";
 import { useContents } from "@/hooks/use-contents";
+import {
+    DeletePostModal,
+    type LinkedDesignChoice,
+} from "@/components/contents/detail/DeletePostModal";
 import { useContentVariations } from "@/hooks/use-content-variations";
 import { useStrategies } from "@/hooks/use-strategies";
 import AppLayout from "@/layouts/app-layout";
@@ -1267,6 +1271,8 @@ const CreateContentScreen = () => {
 
     // Shared success path: drop the doc-gone page back to the contents list,
     // skipping the unsaved-changes guard (the doc no longer exists).
+    const [deleteAsk, setDeleteAsk] = useState(false);
+
     const leaveAfterDelete = useCallback(() => {
         Toaster.success("Content deleted", `"${title || "Content"}" was removed.`);
         if (router.canGoBack()) {
@@ -1299,44 +1305,40 @@ const CreateContentScreen = () => {
             return;
         }
 
-        if (status === "scheduled") {
-            openModal({
-                title: "Unschedule & delete?",
-                description: `"${title || "This content"}" is scheduled to publish. To delete it we'll cancel the schedule first, then permanently remove it. This cannot be undone.`,
-                confirmText: "Unschedule & Delete",
-                cancelText: "Cancel",
-                confirmAction: async () => {
-                    const unscheduled = await handleUnschedule();
-                    if (!unscheduled) {
-                        Toaster.error("Couldn't unschedule", "Please try again.");
-                        return;
-                    }
-                    const ok = await deleteContent(contentId);
-                    if (!ok) {
-                        Toaster.error("Couldn't delete", "Unscheduled, but the delete failed. Please try again.");
-                        return;
-                    }
-                    leaveAfterDelete();
-                },
-            });
-            return;
-        }
+        // Everything else goes through the modal that can ask the second
+        // question — whether the design on this post goes with it. Scheduled
+        // is in here too rather than in a confirm of its own: the schedule is
+        // something to cancel on the way, not a different decision.
+        setDeleteAsk(true);
+    }, [contentId, status, openModal]);
 
-        openModal({
-            title: "Delete content?",
-            description: `"${title || "This content"}" will be permanently deleted. This is an irreversible action and cannot be undone.`,
-            confirmText: "Delete Content",
-            cancelText: "Cancel",
-            confirmAction: async () => {
-                const ok = await deleteContent(contentId);
-                if (!ok) {
-                    Toaster.error("Couldn't delete", "Please try again.");
+    /**
+     * Carry out the delete the modal asked about.
+     *
+     * `choice` goes straight to the backend, which is the only place that can
+     * act on it — firestore.rules denies client writes to `designs`, so the
+     * unlink this needs was never possible from here.
+     */
+    const runDelete = useCallback(
+        async (choice: LinkedDesignChoice) => {
+            if (!contentId) return;
+            if (status === "scheduled") {
+                const unscheduled = await handleUnschedule();
+                if (!unscheduled) {
+                    Toaster.error("Couldn't unschedule", "Please try again.");
                     return;
                 }
-                leaveAfterDelete();
-            },
-        });
-    }, [contentId, status, title, openModal, deleteContent, handleUnschedule, leaveAfterDelete]);
+            }
+            const ok = await deleteContent(contentId, choice);
+            if (!ok) {
+                Toaster.error("Couldn't delete", "Please try again.");
+                return;
+            }
+            setDeleteAsk(false);
+            leaveAfterDelete();
+        },
+        [contentId, status, handleUnschedule, deleteContent, leaveAfterDelete],
+    );
 
     // Duplicate this content into a fresh draft copy. Captures the current
     // (possibly unsaved) editor state so the copy mirrors what's on screen, and
@@ -2569,6 +2571,15 @@ const CreateContentScreen = () => {
                 available={availableForVariation}
                 onClose={() => setShowVariationModal(false)}
                 onCreate={handleCreateVariations}
+            />
+
+            <DeletePostModal
+                visible={deleteAsk}
+                title={title}
+                scheduledNote={status === "scheduled"}
+                hasLinkedDesign={!!seedItem?.designV3Ref?.designId}
+                onCancel={() => setDeleteAsk(false)}
+                onConfirm={runDelete}
             />
 
             <UnsavedChangesModal

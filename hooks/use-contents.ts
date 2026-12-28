@@ -12,6 +12,7 @@ import {
     ContentStatus as FSContentStatus,
 } from "@/shared-libs/firestore/trendly-pro/models/contents";
 import { FirestoreDB } from "@/shared-libs/utils/firebase/firestore";
+import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import type { ContentSource } from "@/shared-constants/analytics-events";
 import { track } from "@/shared-libs/utils/analytics";
 import {
@@ -169,7 +170,8 @@ interface UseContentsReturn {
      * confirmation. Returns true on success, false if the brand isn't ready
      * or the delete failed.
      */
-    deleteContent: (contentId: string) => Promise<boolean>;
+    /** `linkedDesign` says what happens to the design on this post; "keep" unlinks it. */
+    deleteContent: (contentId: string, linkedDesign?: "keep" | "delete") => Promise<boolean>;
 }
 
 /**
@@ -239,13 +241,39 @@ export function useContents(): UseContentsReturn {
         await updateDoc(docRef, { ...changes, updatedAt: Date.now() });
     };
 
-    const deleteContent = async (contentId: string): Promise<boolean> => {
+    /**
+     * Delete a post, and say what happens to the design on it.
+     *
+     * ── ⚠️ Why this is an API call and not deleteDoc ────────────────────────
+     * It used to be `deleteDoc` on the content document, and that quietly did
+     * three wrong things every time:
+     *
+     *  1. Every design pointing at the post kept its `contentId`, aimed at an
+     *     id with nothing behind it. The fix is to clear that field — which
+     *     this client CANNOT do: firestore.rules denies client writes to
+     *     `designs` outright, so the browser could never have unlinked them.
+     *  2. A Firestore document delete does NOT take its subcollections. The
+     *     post's `variations` survived, reachable by collection-group query
+     *     for ever, and would be applied again to any content reusing the id.
+     *  3. Nothing checked whether the post was scheduled or already out.
+     *
+     * The backend does all three, and it is also the only place that can act
+     * on `linkedDesign`. Absent means "keep" there, so a caller that forgets
+     * cannot cascade.
+     */
+    const deleteContent = async (
+        contentId: string,
+        linkedDesign: "keep" | "delete" = "keep",
+    ): Promise<boolean> => {
         const brandId = selectedBrand?.id;
         if (!brandId) return false;
 
         try {
-            const docRef = doc(FirestoreDB, "brands", brandId, "contents", contentId);
-            await deleteDoc(docRef);
+            await HttpWrapper.fetch(
+                `/api/v2/brands/${encodeURIComponent(brandId)}/contents/${encodeURIComponent(contentId)}` +
+                    `?linkedDesign=${linkedDesign}`,
+                { method: "DELETE" },
+            );
             return true;
         } catch (e) {
             console.warn("Delete content error:", e);
