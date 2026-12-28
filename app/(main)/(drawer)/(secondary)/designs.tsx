@@ -12,6 +12,7 @@ import {
     type DesignKind,
     type DesignStatusFields,
 } from "@/components/designs/design-status";
+import { cutCountLabel } from "@/components/designs/design-cuts";
 import { HttpWrapper } from "@/shared-libs/utils/http-wrapper";
 import Toaster from "@/shared-uis/components/toaster/Toaster";
 import { faFilm, faImage, faImages, faPlus } from "@fortawesome/free-solid-svg-icons";
@@ -53,6 +54,15 @@ interface DesignRow extends DesignStatusFields {
     name: string;
     contentId?: string;
     updatedAt?: number;
+    /**
+     * The per-platform cuts this design holds.
+     *
+     * No extra query: the list endpoint returns the whole design document, and
+     * cuts are a FIELD on it rather than a subcollection — which is the reason
+     * they are a list in the first place (bounded at five or six, read whenever
+     * the design is read).
+     */
+    cuts?: { key?: string }[];
 }
 
 const DesignStudioIndex = () => {
@@ -186,6 +196,13 @@ const DesignStudioIndex = () => {
                             {designKindLabel(item)}
                             {designFormatLabel(item) ? ` · ${designFormatLabel(item)}` : ""}
                             {item.contentId ? " · linked to a post" : ""}
+                            {/* A design laid out for several platforms is a
+                                different thing from one film, and the row is
+                                where someone looking for it would look. Said in
+                                the meta line rather than as a second tag, for
+                                the same reason the kind is: the one tag in this
+                                row is its status. */}
+                            {cutCountLabel(item.cuts) ? ` · ${cutCountLabel(item.cuts)}` : ""}
                         </Text>
                     </View>
                     <View style={styles.statusWrap}>

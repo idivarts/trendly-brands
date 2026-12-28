@@ -4,6 +4,11 @@ import {
     isFormatPlatformCompatible,
 } from "@/shared-libs/firestore/trendly-pro/constants/content-format";
 import { Platform, PlatformEnum } from "@/shared-libs/firestore/trendly-pro/constants/platform";
+import type { DesignCutRenderStatus } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+import {
+    effectiveContentForPlatform,
+    type IContentVariation,
+} from "@/shared-libs/firestore/trendly-pro/models/variations";
 import { SOCIAL_PLATFORM_MAP } from "@/constants/Socials";
 import { PlatformOptions, SocialDestination } from "@/components/contents/types";
 
@@ -110,6 +115,12 @@ const slideList = (children: CarouselChild[]): string => {
 const isLinkedIn = (p: Platform) =>
     p === PlatformEnum.LinkedIn || p === PlatformEnum.LinkedInPage;
 
+/** The part of a variation the readiness rules read. */
+export type ReadinessVariation = Pick<
+    IContentVariation,
+    "platform" | "caption" | "hashtags" | "attachments" | "overriddenFields" | "platformOptions"
+>;
+
 export interface PublishReadinessInput {
     contentFormat: ContentFormat;
     attachments: Attachment[];
@@ -124,6 +135,137 @@ export interface PublishReadinessInput {
      * what the user is looking at. Undefined when no film is involved.
      */
     designRenderState?: "never" | "stale" | "current";
+    /**
+     * This post's per-platform variations.
+     *
+     * ⚠️ READINESS STOPPED BEING ONE ANSWER when a design could hold one cut
+     * per platform. A cut's films land on THAT platform's variation
+     * `attachments`, so Instagram can be ready on its 9:16 film while YouTube
+     * is still waiting on its 16:9 — and a gate that reads only the generic
+     * post either refuses a publish the backend would make, or waves through
+     * one it would refuse. Every per-destination rule below therefore resolves
+     * the platform's EFFECTIVE fields first, by the same merge the backend's
+     * `EffectiveForPlatform` runs at publish time, for scheduled posts too.
+     *
+     * Absent is the normal case and means "every destination publishes the
+     * generic post", which is exactly what used to be assumed.
+     */
+    variations?: ReadinessVariation[] | Record<string, ReadinessVariation>;
+    /**
+     * The platforms this post actually targets (`content.platforms`).
+     *
+     * ⚠️ NEEDED BECAUSE A VARIATION OUTLIVES THE TARGET. Dropping Instagram
+     * from a post does not delete its variation document, so without this the
+     * content-tier media and caption gates were stood down by a leftover
+     * Instagram variation on a YouTube-only post whose master film had never
+     * been rendered — the destination was still blocked, so nothing wrong
+     * published, but the earlier and far more actionable "Render your film"
+     * was lost.
+     *
+     * Absent, or empty, means "we were not told", and every aggregate below
+     * then reads every variation exactly as it did before.
+     *
+     * Deliberately NOT applied to {@link effectiveForDestination}: a
+     * destination is a chosen account, and the backend's EffectiveForPlatform
+     * merges its variation whatever `platforms` says. Only the "does ANY
+     * platform have its own?" questions are scoped.
+     */
+    targetPlatforms?: Platform[];
+    /**
+     * Each destination platform's CUT state, as `GET …/designs/:id/cuts`
+     * derives it — keyed by platform.
+     *
+     * ⚠️ `designRenderState` above is the MASTER's and says nothing about a
+     * cut. A cut's staleness is "rendered from a revision the design has since
+     * moved off", which only the backend can answer (it compares the cut's
+     * renderedPrefix against the design's current projectPrefix), and the
+     * studio's own chip row already asks it. Absent means no cut state is
+     * known, and every destination is judged exactly as it was before.
+     */
+    cutStates?: Partial<Record<Platform, DesignCutRenderStatus>>;
+}
+
+const variationList = (
+    v: PublishReadinessInput["variations"]
+): ReadinessVariation[] => (Array.isArray(v) ? v : Object.values(v ?? {}));
+
+/** This platform's variation, or undefined when it has none. */
+export function variationForPlatform(
+    input: Pick<PublishReadinessInput, "variations">,
+    platform: Platform
+): ReadinessVariation | undefined {
+    return variationList(input.variations).find((v) => v?.platform === platform);
+}
+
+/** What a field a destination publishes was resolved from. */
+export type FieldOrigin = "own" | "generic";
+
+/** Exactly what one destination will publish, after the merge. */
+export interface EffectiveForDestination {
+    attachments: Attachment[];
+    caption: string;
+    hashtags: string;
+    platformOptions: PlatformOptions;
+    mediaOrigin: FieldOrigin;
+    captionOrigin: FieldOrigin;
+}
+
+/**
+ * The content one platform actually gets.
+ *
+ * ⚠️ `platformOptions` is REPLACED wholesale by the variation's when it has
+ * any, never merged key by key — because that is what the backend does. A
+ * variation carrying a Reddit subreddit and no YouTube title does not inherit
+ * the generic YouTube title, and a gate that merged them would pass a
+ * destination the publisher then refuses.
+ */
+export function effectiveForDestination(
+    platform: Platform,
+    input: PublishReadinessInput,
+    genericOptions: PlatformOptions
+): EffectiveForDestination {
+    const variation = variationForPlatform(input, platform);
+    const merged = effectiveContentForPlatform(
+        {
+            caption: input.caption ?? "",
+            hashtags: input.hashtags ?? "",
+            attachments: input.attachments ?? [],
+            platformOptions: genericOptions,
+        },
+        variation
+    );
+    const overridden = new Set(variation?.overriddenFields ?? []);
+    return {
+        attachments: merged.attachments ?? [],
+        caption: merged.caption ?? "",
+        hashtags: merged.hashtags ?? "",
+        platformOptions: merged.platformOptions ?? {},
+        mediaOrigin: overridden.has("attachments") ? "own" : "generic",
+        captionOrigin: overridden.has("caption") ? "own" : "generic",
+    };
+}
+
+/**
+ * The variations that belong to a platform this post still targets.
+ *
+ * ⚠️ Only for the "does ANY platform have its own …?" aggregates, which stand
+ * the CONTENT-tier gates down. Those gates are about the generic post, and the
+ * only thing that makes them safe to stand down is a destination that is
+ * getting something else instead — which a variation for a platform the post
+ * no longer targets is not. See {@link PublishReadinessInput.targetPlatforms}.
+ */
+const targetedVariations = (input: PublishReadinessInput): ReadinessVariation[] => {
+    const all = variationList(input.variations);
+    const targets = input.targetPlatforms;
+    if (!targets || targets.length === 0) return all;
+    return all.filter((v) => !!v?.platform && targets.includes(v.platform));
+};
+
+/** Whether any targeted platform carries media of its own — a cut's film, in practice. */
+export function anyPlatformHasOwnMedia(input: PublishReadinessInput): boolean {
+    return targetedVariations(input).some((v) =>
+        (v?.overriddenFields ?? []).includes("attachments")
+    );
 }
 
 /**
@@ -135,28 +277,35 @@ export interface PublishReadinessInput {
  * the format is what the user chose up front, and every platform that supports
  * a given format needs the same media for it.
  */
-export function contentPublishGates({
-    contentFormat,
-    attachments,
-    caption,
-    hashtags,
-    designRenderState,
-}: PublishReadinessInput): PublishGate[] {
+export function contentPublishGates(input: PublishReadinessInput): PublishGate[] {
+    const { contentFormat, attachments, caption, hashtags, designRenderState } = input;
     const gates: PublishGate[] = [];
     const atts = attachments ?? [];
+
+    // ── Why the design gates can be stood down ───────────────────────────
+    // They are about the GENERIC post's film, and with per-platform cuts a
+    // destination can have a film of its own that the generic post does not.
+    // Refusing to open the modal then refuses a publish the backend would
+    // happily make — Instagram's 9:16 cut is rendered and attached to its
+    // variation, and the master simply is not. So once any platform carries
+    // media of its own the question moves to the per-destination tier, where
+    // the ones that are NOT ready are named individually and the ready ones
+    // can still go out. With nothing overridden this is exactly the rule it
+    // has always been.
+    const perPlatformMedia = anyPlatformHasOwnMedia(input);
 
     // A film is a player page until it is rendered. Check this BEFORE the
     // media rules so the user gets the actionable message ("Render your film")
     // instead of the generic one ("Add an image"), which would send them
     // looking for an upload button they don't need.
-    if (designRenderState === "never") {
+    if (designRenderState === "never" && !perPlatformMedia) {
         gates.push({
             section: "media",
             message: "Render your film before publishing.",
         });
         return gates;
     }
-    if (designRenderState === "stale") {
+    if (designRenderState === "stale" && !perPlatformMedia) {
         gates.push({
             section: "media",
             message: "Re-render your film — it changed since the last render.",
@@ -164,7 +313,13 @@ export function contentPublishGates({
         return gates;
     }
 
-    switch (contentFormat) {
+    // ⚠️ The media rules below all read the GENERIC post's files. Once a
+    // platform has its own, "this post has no video" has stopped being a fact
+    // about the post — it is a fact about one destination, and saying it here
+    // would close the modal on a user whose Instagram cut is rendered and
+    // attached. The same gap is caught per destination instead (see
+    // destinationBlocks), where the ready platforms can still go out.
+    switch (perPlatformMedia ? "__per_platform__" : contentFormat) {
         case "post":
             // publishToInstagram default branch: "post has no image attachment".
             if (!hasImage(atts)) {
@@ -221,16 +376,84 @@ export function contentPublishGates({
         case "live":
             // Not publishable through the API — scheduled as a reminder only.
             break;
+        default:
+            // Per-platform media, handled per destination. A text post never
+            // reaches here: it has no media for a platform to override.
+            break;
     }
 
     // Every non-text format still needs *something* to say. The backend will
     // happily post a bare image, but an empty caption is almost always an
     // oversight rather than an intent, and it's unrecoverable once live.
-    if (contentFormat !== "text" && !caption.trim() && !hashtags.trim()) {
+    //
+    // Stood down for the same reason as the media rules when a platform has
+    // written its own caption: an empty generic caption is then not what any
+    // of those destinations is going to post. The destinations still relying
+    // on it are named one by one below.
+    if (
+        contentFormat !== "text" &&
+        !caption.trim() &&
+        !hashtags.trim() &&
+        !anyPlatformHasOwnCaption(input)
+    ) {
         gates.push({ section: "caption", message: "Add a caption before publishing." });
     }
 
     return gates;
+}
+
+/**
+ * Whether any targeted platform has written a caption of its own with words in
+ * it.
+ *
+ * Scoped to the targeted platforms for the same reason the media question is: a
+ * caption on a variation for a platform the post no longer goes to is not what
+ * any of these destinations will post, so it is no reason to stop saying the
+ * generic caption is empty.
+ */
+export function anyPlatformHasOwnCaption(input: PublishReadinessInput): boolean {
+    return targetedVariations(input).some(
+        (v) =>
+            (v?.overriddenFields ?? []).includes("caption") &&
+            !!(v?.caption ?? "").trim()
+    );
+}
+
+/**
+ * The media this format needs, asked of one set of files.
+ *
+ * ⚠️ The SAME rules the content tier applies, said about one destination's
+ * own attachments. Deliberately one function rather than two copies: the day
+ * they disagree, a post is either refused on a destination the publisher would
+ * have accepted or waved through on one it refuses, and nothing on screen says
+ * which rule won. Returns null when the files are enough, or the sentence
+ * naming what is missing.
+ */
+export function missingMediaFor(
+    contentFormat: ContentFormat,
+    atts: Attachment[]
+): string | null {
+    switch (contentFormat) {
+        case "post":
+            return hasImage(atts) ? null : "Needs an image";
+        case "story":
+            return hasImage(atts) ? null : "Needs an image";
+        case "carousel": {
+            const n = carouselChildren(atts).length;
+            return n >= MIN_CAROUSEL_CHILDREN
+                ? null
+                : `Needs ${MIN_CAROUSEL_CHILDREN} slides`;
+        }
+        case "reel":
+        case "video":
+            return hasVideo(atts) ? null : "Needs a video";
+        case "text":
+        case "live":
+        default:
+            // A text post is its text, and a live is a reminder rather than a
+            // publish. Neither has media to be missing.
+            return null;
+    }
 }
 
 /**
@@ -242,11 +465,21 @@ export function destinationBlocks(
     platformOptions: PlatformOptions,
     input: PublishReadinessInput
 ): DestinationBlock[] {
-    const { contentFormat, attachments, caption, title, hashtags } = input;
-    const atts = attachments ?? [];
+    const { contentFormat, title } = input;
     const out: DestinationBlock[] = [];
 
     for (const d of destinations) {
+        // ⚠️ THIS DESTINATION'S OWN CONTENT, not the post's. With per-platform
+        // cuts the files differ by platform, so a rule run against the generic
+        // attachments answers about a film this destination is not getting.
+        // Identical to the generic post wherever nothing is overridden, which
+        // is every post that predates cuts.
+        const own = effectiveForDestination(d.platform, input, platformOptions);
+        const atts = own.attachments;
+        const caption = own.caption;
+        const hashtags = own.hashtags;
+        const options = own.platformOptions;
+
         const block = (reason: string) =>
             out.push({ socialAccountId: d.socialAccountId, platform: d.platform, reason });
 
@@ -254,6 +487,73 @@ export function destinationBlocks(
         // text-post format ("instagram does not support text-only posts").
         if (!isFormatPlatformCompatible(contentFormat, d.platform)) {
             block(`${platformLabel(d.platform)} can't post a ${contentFormat}`);
+            continue;
+        }
+
+        // ⚠️ A destination still on the GENERIC film inherits the generic
+        // film's problem. Once any platform has its own media the content-tier
+        // design gate stands down — so without this, a master that never
+        // rendered (or rendered and was then edited) would be published
+        // silently by every platform that did not take a cut of its own. The
+        // gate did not disappear; it moved here, to the destinations it is
+        // still true about.
+        if (own.mediaOrigin === "generic") {
+            if (contentFormat !== "text" && input.designRenderState === "never") {
+                block("Film not rendered");
+                continue;
+            }
+            if (contentFormat !== "text" && input.designRenderState === "stale") {
+                block("Film changed since the render");
+                continue;
+            }
+        }
+
+        // ⚠️ AND A DESTINATION WITH ITS OWN CUT HAS ITS OWN STALENESS. Nothing
+        // above asks about it: `designRenderState` is derived from the master,
+        // and the content-tier design gate stands down for the whole post the
+        // moment any platform overrides `attachments`. So three rendered cuts,
+        // one edit to the film, and all three destinations read ready and
+        // publish films from a revision the design has moved off — while a
+        // fourth destination still on the master is blocked for exactly that.
+        // The studio has known this all along (it is the `state` every chip
+        // draws); this is the content page finally asking.
+        //
+        // Only "stale" blocks. A cut mid-render, or one whose render failed,
+        // still has whatever file it had, and refusing those would refuse a
+        // publish the backend would happily make — the failure this whole
+        // module exists to avoid.
+        if (contentFormat !== "text" && own.mediaOrigin === "own") {
+            if (input.cutStates?.[d.platform] === "stale") {
+                block("Film changed since the render");
+                continue;
+            }
+        }
+
+        // ── What this one destination is still waiting on ────────────────
+        // The format's media requirement, asked of THIS destination's files.
+        // It used to be a content-tier gate only, which was right while every
+        // platform published the same thing: now a post can be ready on
+        // Instagram's 9:16 cut and waiting on YouTube's 16:9, and this is
+        // where the second half of that sentence is said.
+        const missing = missingMediaFor(contentFormat, atts);
+        if (missing) {
+            block(missing);
+            continue;
+        }
+        // Nothing to say at all. Caught per destination for the same reason:
+        // an empty generic caption is not what a platform that wrote its own
+        // is going to post.
+        //
+        // ⚠️ Twitter is excluded because its own rule below is NOT the same
+        // one: a thread with no shared caption is perfectly publishable there,
+        // and blocking it here would refuse a post the publisher would make.
+        if (
+            contentFormat !== "text" &&
+            d.platform !== PlatformEnum.Twitter &&
+            !caption.trim() &&
+            !hashtags.trim()
+        ) {
+            block("Needs a caption");
             continue;
         }
 
@@ -281,24 +581,24 @@ export function destinationBlocks(
                 }
                 // Title falls back to ct.Title, then to "Untitled" — which is a
                 // bad public title, so require a real one here.
-                const ytTitle = (platformOptions.youtubeTitle ?? "").trim() || title.trim();
+                const ytTitle = (options.youtubeTitle ?? "").trim() || title.trim();
                 if (!ytTitle) block("Needs a video title");
                 break;
             }
             case PlatformEnum.Reddit: {
                 // publishToReddit: subreddit + title are both required.
-                if (!(platformOptions.redditSubreddit ?? "").trim()) {
+                if (!(options.redditSubreddit ?? "").trim()) {
                     block("Needs a subreddit");
                     break;
                 }
-                if (!(platformOptions.redditTitle ?? "").trim()) block("Needs a post title");
+                if (!(options.redditTitle ?? "").trim()) block("Needs a post title");
                 break;
             }
             case PlatformEnum.Twitter: {
                 // publishToTwitter: "twitter: post has no text". A caption over
                 // 280 is NOT a block — tweetSegments() auto-splits it into a
                 // thread, same as utils/twitter-thread.ts does here.
-                const thread = platformOptions.twitterThread ?? [];
+                const thread = options.twitterThread ?? [];
                 const hasThread = thread.some((t) => t.trim());
                 if (!hasThread && !caption.trim() && !hashtags.trim()) block("Needs text");
                 break;
@@ -343,12 +643,8 @@ export function destinationWarnings(
     destinations: SocialDestination[],
     input: PublishReadinessInput
 ): DestinationWarning[] {
-    const { contentFormat, attachments } = input;
+    const { contentFormat } = input;
     if (contentFormat !== "carousel") return [];
-
-    const children = carouselChildren(attachments ?? []);
-    const videos = videoSlides(children);
-    const images = imageSlides(children);
 
     const out: DestinationWarning[] = [];
     const seen = new Set<string>();
@@ -361,6 +657,18 @@ export function destinationWarnings(
     for (const d of destinations) {
         if (!isFormatPlatformCompatible(contentFormat, d.platform)) continue;
         const label = platformLabel(d.platform);
+        // ⚠️ This destination's OWN slides. A platform publishing its own cut
+        // has its own slide count, so "slides 2 and 4 will be left out" has to
+        // be counted on the files that platform is getting — counted on the
+        // generic post's it would name the wrong slides.
+        //
+        // Inside the loop rather than above it, because the answer now differs
+        // per destination. Identical for every platform that inherits.
+        const children = carouselChildren(
+            effectiveForDestination(d.platform, input, {}).attachments
+        );
+        const videos = videoSlides(children);
+        const images = imageSlides(children);
 
         // LinkedIn drops the motion slides. Only worth saying when enough
         // photographs remain to still be a carousel — below that it is a block
@@ -383,22 +691,34 @@ export function destinationWarnings(
             );
         }
 
-        // ⚠️ FACEBOOK HAS NO CAROUSEL BRANCH AT ALL on the backend —
-        // publishToFacebook tests firstVideoURL before firstImageURL, so a
-        // carousel holding any motion slide goes out as a SINGLE VIDEO POST
-        // of that one slide, with every photograph gone, and nothing logged.
+        // ⚠️ FACEBOOK HAS NO CAROUSEL BRANCH AT ALL on the backend.
+        // publishToFacebook reads firstVideoURL, then firstImageURL, and posts
+        // THAT ONE ITEM — a page video when any slide has motion, otherwise a
+        // single photograph. Either way every other slide is gone, and nothing
+        // is logged.
         //
-        // That is not new, but this change made it reachable: until a
-        // carousel could hold video, the same post went out as the first
-        // photograph. Building Facebook a carousel path is out of scope here
-        // (the settled decision is to leave Facebook carousels alone), so the
-        // honest move is to say so before the press rather than after.
-        if (d.platform === PlatformEnum.Facebook && videos.length > 0) {
+        // ⚠️ NOT GUARDED ON `videos.length > 0`, which is what it used to be.
+        // Facebook supports the carousel FORMAT, so a six-photograph carousel
+        // to a Page showed green, reported `published`, and put one photograph
+        // on the Page — the commonest carousel shape there was the one shape
+        // this file said nothing about, while the LinkedIn and Instagram
+        // warnings beside it covered rarer ones.
+        //
+        // Building Facebook a carousel path is out of scope (the settled
+        // decision is to leave Facebook carousels alone), so the honest move is
+        // to say so before the press rather than after. Below two slides it is
+        // a content-tier gate's problem, not a warning's.
+        if (d.platform === PlatformEnum.Facebook && children.length >= MIN_CAROUSEL_CHILDREN) {
+            // The one item that actually goes out, in the publisher's own
+            // order of preference: the first motion slide if there is one,
+            // else the first slide.
+            const only = videos.length > 0 ? videos[0] : children[0];
+            const rest = children.length - 1;
             warn(
                 d.platform,
-                `${label} does not post carousels — it will publish ${slideList(videos.slice(0, 1))} ` +
-                    `on its own, and the other ${children.length - 1} ` +
-                    `${children.length - 1 === 1 ? "slide" : "slides"} will not be posted.`
+                `${label} does not post carousels — it will publish ${slideList([only])} ` +
+                    `on its own, and the other ${rest} ` +
+                    `${rest === 1 ? "slide" : "slides"} will not be posted.`
             );
         }
 
@@ -428,3 +748,131 @@ export function destinationBlockMap(
     }
     return m;
 }
+
+// ─── Readiness, per destination ───────────────────────────────────────────────
+// ⚠️ PUBLISH READINESS STOPPED BEING ONE ANSWER.
+//
+// It used to read one render state and refuse the whole post. With per-platform
+// cuts that is wrong in both directions: Instagram is ready because its 9:16
+// film is rendered and attached to its variation, while YouTube still waits on
+// its 16:9 — and the post can go out to the ones that are ready.
+//
+// This is where a half-finished set of cuts either helps you or traps you, so
+// the modal says, per destination, which film it is sending and whose caption
+// it is using, and names what the rest are waiting on.
+
+/** What one destination will send, and whether it can. */
+export interface DestinationReadiness {
+    socialAccountId: string;
+    platform: Platform;
+    label: string;
+    ready: boolean;
+    /** Why not. Terse, fits under a chip. */
+    reason?: string;
+    /** Whether the film it sends is its own cut's or the generic post's. */
+    mediaOrigin: FieldOrigin;
+    /** Whether the caption it sends is its own or the generic post's. */
+    captionOrigin: FieldOrigin;
+    /** Whether it has any media at all to send. */
+    hasMedia: boolean;
+}
+
+export function destinationReadiness(
+    destinations: SocialDestination[],
+    platformOptions: PlatformOptions,
+    input: PublishReadinessInput
+): DestinationReadiness[] {
+    const blocked = destinationBlockMap(destinations, platformOptions, input);
+    return destinations.map((d) => {
+        const own = effectiveForDestination(d.platform, input, platformOptions);
+        const reason = blocked.get(d.socialAccountId);
+        return {
+            socialAccountId: d.socialAccountId,
+            platform: d.platform,
+            label: platformLabel(d.platform),
+            ready: !reason,
+            reason,
+            mediaOrigin: own.mediaOrigin,
+            captionOrigin: own.captionOrigin,
+            hasMedia: own.attachments.some((a) => !!(a.imageUrl || a.playUrl || a.appleUrl)),
+            };
+    });
+}
+
+/**
+ * The destinations that can go out now.
+ *
+ * ── Why the subset is worked out HERE ─────────────────────────────────────
+ * Because only this side knows what is missing before anything is attempted.
+ * The backend's own idea of a subset is derived from results that already
+ * exist — RetryPublish reads the destinations that FAILED — and a blocked
+ * destination has not failed yet; left in a publish it would be attempted and
+ * fail, landing the whole post in `partially_failed`.
+ *
+ * ⚠️ IT IS NOT APPLIED TO THE POST. `/publish` takes the ids as
+ * `{onlyDestinations}` in the request, so this answer rides along with a
+ * publish and leaves the post's own `destinations` field — a persisted field —
+ * exactly as the user set it. Writing it back there instead took the blocked
+ * accounts off the post for good.
+ */
+export function readyDestinations(
+    destinations: SocialDestination[],
+    platformOptions: PlatformOptions,
+    input: PublishReadinessInput
+): SocialDestination[] {
+    const blocked = destinationBlockMap(destinations, platformOptions, input);
+    return destinations.filter((d) => !blocked.has(d.socialAccountId));
+}
+
+/**
+ * What the ones that cannot go out are waiting on, as one sentence.
+ *
+ * Grouped by reason rather than listed per account: two Instagram accounts
+ * waiting on the same film is one fact, and a user reading two identical lines
+ * has to work out that it is.
+ */
+export function waitingOnSentence(
+    readiness: DestinationReadiness[]
+): string {
+    const notReady = readiness.filter((r) => !r.ready);
+    if (notReady.length === 0) return "";
+    const byReason = new Map<string, string[]>();
+    for (const r of notReady) {
+        const reason = r.reason ?? "Not ready";
+        const names = byReason.get(reason) ?? [];
+        if (!names.includes(r.label)) names.push(r.label);
+        byReason.set(reason, names);
+    }
+    const parts: string[] = [];
+    byReason.forEach((names, reason) => {
+        const who =
+            names.length === 1
+                ? names[0]
+                : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+        // The reason is written as a chip ("Needs a video"), so it reads as a
+        // sentence with the platform in front of it.
+        parts.push(`${who}: ${reason.toLowerCase()}`);
+    });
+    return parts.join(" · ");
+}
+
+
+/**
+ * The backend's reason for a destination deliberately LEFT OUT of a publish,
+ * as opposed to one whose platform the content never targeted.
+ *
+ * ⚠️ Must match `PubSkipHeldBack` in
+ * backend-sls/internal/trendlyapis/publishing/publish.go. Two strings on either
+ * side of a language boundary: if they drift, a destination the user is waiting
+ * on silently disappears from the publish panel, which is exactly what happened
+ * while every "skipped" row was dropped as noise.
+ *
+ * It lives in this module rather than beside the panel because the panel is a
+ * React Native component and there is no renderer here to test one against —
+ * the repo's standing answer to that is a pure module with its own tests.
+ */
+export const HELD_BACK_REASON = "held back from an earlier publish, not posted yet";
+
+/** A destination that has not gone out YET, rather than one that never will. */
+export const isHeldBack = (r: { status?: string; error?: string }): boolean =>
+    r.status === "skipped" && r.error === HELD_BACK_REASON;

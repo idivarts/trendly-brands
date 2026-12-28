@@ -1,3 +1,4 @@
+import { isHeldBack } from "@/components/contents/detail/publish-readiness";
 import { ContentStatus } from "@/components/contents/types";
 import {
     ISocialAccount,
@@ -68,6 +69,8 @@ const STATUS_RANK: Record<string, number> = {
     skipped: 3,
 };
 
+
+
 export interface PublishStatusPanelProps {
     results: IContentPublishResult[];
     socialAccounts: ISocialAccount[];
@@ -93,11 +96,26 @@ const PublishStatusPanel: React.FC<PublishStatusPanelProps> = ({
     const colors = Colors(theme);
     const styles = useStyles(colors);
 
-    // Drop "skipped" (untargeted) rows — noise — then order failures first.
+    /**
+     * Drop the skipped rows that are genuinely noise — and keep the ones that
+     * are not.
+     *
+     * ⚠️ "Skipped" covers two unrelated things. A platform the content does not
+     * target is noise and always was. A destination HELD BACK from a partial
+     * publish is the opposite of noise: the user posted to the platforms whose
+     * cuts had rendered and left this one for later, and it is the only place
+     * the app can tell them it has not gone out yet.
+     *
+     * Dropping both made "post to the ones that are ready" look like it had
+     * posted everywhere — the waiting account simply vanished from the panel.
+     * The backend distinguishes them by reason (PubSkipHeldBack in
+     * publishing/publish.go); `isHeldBack` in publish-readiness.ts is the
+     * frontend half of that pairing.
+     */
     const rows = useMemo(
         () =>
             results
-                .filter((r) => r.status !== "skipped")
+                .filter((r) => r.status !== "skipped" || isHeldBack(r))
                 .slice()
                 .sort(
                     (a, b) =>

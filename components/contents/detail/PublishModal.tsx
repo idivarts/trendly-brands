@@ -41,8 +41,11 @@ import {
 } from "./schedule-presets";
 import {
     destinationBlockMap,
+    destinationReadiness,
     destinationWarnings,
     PublishReadinessInput,
+    readyDestinations,
+    waitingOnSentence,
 } from "./publish-readiness";
 
 // ─── PublishModal ─────────────────────────────────────────────────────────────
@@ -85,7 +88,17 @@ export interface PublishModalProps {
     onDateChange: (next: Date) => void;
     timeOfPosting: string;
     onTimeChange: (t: string) => void;
-    onPublish: (mode: ScheduleMode) => void;
+    /**
+     * Publish or schedule.
+     *
+     * `onlyDestinations` narrows a PUBLISH-NOW to those socialAccountIds — the
+     * ready subset of a post that cannot go out everywhere yet. Absent means
+     * every selected destination, which is every other press. It never
+     * accompanies "scheduled": a destination is waiting on a cut that may well
+     * have rendered by the scheduled time, so freezing the subset now would
+     * drop a destination that would have been ready.
+     */
+    onPublish: (mode: ScheduleMode, onlyDestinations?: string[]) => void;
     publishing: boolean;
     /** Content fields the per-destination readiness checks need. */
     readiness: PublishReadinessInput;
@@ -119,12 +132,32 @@ const PublishModal: React.FC<PublishModalProps> = ({
     const styles = useStyles(colors, xl);
 
     const [step, setStep] = useState<Step>("mode");
+    /**
+     * The destinations this confirm will publish to, when it is a SUBSET of
+     * the selection. Null is "everything selected", which is every press but
+     * the partial one.
+     *
+     * Held in state rather than recomputed at the confirm because the user has
+     * already been told a number: the confirm says "goes live on 2 accounts",
+     * and a set re-derived a second later could quietly be a different two.
+     */
+    const [onlySubset, setOnlySubset] = useState<string[] | null>(null);
 
     // Reopening always starts at the mode choice — a half-finished step from a
-    // previous open must never be what greets the user.
+    // previous open must never be what greets the user, and a subset chosen
+    // against a readiness that has since changed must never survive into one.
     useEffect(() => {
-        if (visible) setStep("mode");
+        if (visible) {
+            setStep("mode");
+            setOnlySubset(null);
+        }
     }, [visible]);
+
+    /** Back to the choice, dropping any subset the user had picked. */
+    const backToMode = () => {
+        setOnlySubset(null);
+        setStep("mode");
+    };
 
     // The parent stores date and time-of-day separately (they're separate fields
     // on the content doc), but the user decides about ONE moment. Compose on the
@@ -144,7 +177,14 @@ const PublishModal: React.FC<PublishModalProps> = ({
         if (!timeOfPosting || isScheduleInPast(scheduledAt)) {
             applyScheduledAt(defaultScheduleAt());
         }
+        setOnlySubset(null);
         setStep("schedule");
+    };
+
+    /** The whole selection, confirmed. */
+    const openNowStep = () => {
+        setOnlySubset(null);
+        setStep("now");
     };
 
     const blockedReasons = useMemo(
@@ -152,15 +192,70 @@ const PublishModal: React.FC<PublishModalProps> = ({
         [destinations, platformOptions, readiness]
     );
 
-    // A destination that can't publish yet blocks the whole send, rather than
-    // being quietly dropped. The publish endpoint takes no destination subset
-    // (only RetryPublish derives one server-side), so there is no way to
-    // actually skip one — it would be attempted and fail, landing the content in
-    // `partially_failed`. Better to say so now: the fix is either filling the
-    // field right above, or one tap to deselect.
+    // A destination that can't publish yet blocks the two WHOLE-SELECTION
+    // presses, rather than being quietly dropped from them: left in, it would
+    // be attempted and fail, landing the content in `partially_failed`. Better
+    // to say so now — the fix is either filling the field right above, or one
+    // tap to deselect.
+    //
+    // Skipping one is a deliberate, separate press (see confirmReadySubset),
+    // which narrows the REQUEST rather than the post. Not folded into these
+    // two: "Post now" meaning "post to some of these" is the silent narrowing
+    // all over again, with the user's own word for it.
     const readyCount = destinations.filter((d) => !blockedReasons.has(d.socialAccountId)).length;
     const blockedCount = destinations.length - readyCount;
     const canProceed = readyCount > 0 && blockedCount === 0 && !publishing;
+
+    // ── Readiness, per destination ───────────────────────────────────────
+    // What each destination will actually send — its own film where its cut
+    // rendered one, the post's where it did not — and whose caption goes with
+    // it. One render state for the whole post stopped being the truth when a
+    // design could hold a cut per platform.
+    const perDestination = useMemo(
+        () => destinationReadiness(destinations, platformOptions, readiness),
+        [destinations, platformOptions, readiness]
+    );
+    // Worth drawing only when the destinations are NOT all getting the same
+    // thing. Otherwise it is a list restating the chips above it.
+    const showPerDestination = useMemo(
+        () => perDestination.some((r) => r.mediaOrigin === "own" || r.captionOrigin === "own"),
+        [perDestination]
+    );
+    const waitingOn = useMemo(() => waitingOnSentence(perDestination), [perDestination]);
+
+    /**
+     * Publish to the destinations that CAN go out, and leave the rest alone.
+     *
+     * A post ready on some platforms and not others should be able to go out to
+     * the ready ones — one press rather than a per-chip hunt. `/publish` now
+     * takes `{onlyDestinations}` and hands it to SeedPublishing and
+     * ScheduleMessage.OnlyDestinations, the path Retry has always used
+     * (publishing/handlers.go), so the subset is the REQUEST.
+     *
+     * ⚠️ IT MUST NOT TOUCH `destinations`. That is the post's own persisted
+     * field, written by updateContent on every save and publish — narrowing it
+     * is what this used to do, and it took the blocked accounts off the post
+     * for good, so when their cut finally rendered there was no destination
+     * left to publish to. The selection is left exactly as the user set it and
+     * the subset rides on the request instead.
+     *
+     * ⚠️ PUBLISH-NOW ONLY, never scheduled: a destination is blocked because
+     * its cut has not rendered, and by a scheduled time it may well have.
+     * Freezing the subset now would drop a destination that would have been
+     * ready by then.
+     *
+     * Confirmed like any other live publish — it goes to the "now" step rather
+     * than sending from here. It is the same irreversible act, over fewer
+     * accounts.
+     */
+    const confirmReadySubset = () => {
+        setOnlySubset(
+            readyDestinations(destinations, platformOptions, readiness).map(
+                (d) => d.socialAccountId
+            )
+        );
+        setStep("now");
+    };
 
     // Which gate actually stops people, and on which platforms. Reported once
     // per distinct block set rather than per render, so a user fixing one
@@ -209,7 +304,12 @@ const PublishModal: React.FC<PublishModalProps> = ({
     // Posting cap is a free-plan entitlement (maxPostsPerMonth; -1 = unlimited).
     const { maxPostsPerMonth } = useEntitlements();
 
-    const accountLabel = readyCount === 1 ? "1 account" : `${readyCount} accounts`;
+    // How many accounts the confirm is about. The frozen subset when there is
+    // one, so the number the user is asked to confirm cannot drift away from
+    // the set that will actually be sent — a snapshot landing mid-confirm can
+    // change `readyCount` under it, and the subset deliberately does not move.
+    const confirmCount = onlySubset ? onlySubset.length : readyCount;
+    const accountLabel = confirmCount === 1 ? "1 account" : `${confirmCount} accounts`;
 
     const header = () => {
         const titles: Record<Step, { title: string; subtitle: string }> = {
@@ -226,7 +326,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
                     </View>
                 ) : (
                     <Pressable
-                        onPress={() => setStep("mode")}
+                        onPress={backToMode}
                         disabled={publishing}
                         style={({ pressed }) => [styles.headIcon, pressed && styles.pressed]}
                         accessibilityRole="button"
@@ -282,6 +382,63 @@ const PublishModal: React.FC<PublishModalProps> = ({
                 </View>
             ))}
 
+            {/* ── What each destination is sending ─────────────────────────
+                One line per destination, because with per-platform cuts they
+                are no longer sending the same thing: Instagram goes out on its
+                own 9:16 film and YouTube on its 16:9, and the strip above can
+                only show one of them. Drawn only when they actually differ. */}
+            {showPerDestination ? (
+                <View style={styles.perDest}>
+                    {perDestination.map((r) => (
+                        <View key={r.socialAccountId} style={styles.perDestRow}>
+                            <View
+                                style={[
+                                    styles.perDestDot,
+                                    { backgroundColor: r.ready ? colors.green : colors.orange },
+                                ]}
+                            />
+                            <Text style={styles.perDestText} numberOfLines={1}>
+                                <Text style={styles.perDestName}>{r.label}</Text>
+                                {" — "}
+                                {r.mediaOrigin === "own" ? "its own film" : "the post's film"}
+                                {r.captionOrigin === "own" ? " · its own caption" : ""}
+                                {r.ready ? "" : ` · ${r.reason}`}
+                            </Text>
+                        </View>
+                    ))}
+                </View>
+            ) : null}
+
+            {/* ── Ready on some, waiting on others ─────────────────────────
+                The post goes out to the ones that are ready, and the rest stay
+                selected on the post. Said with the reason and with the one
+                press that does it, rather than leaving the user to work out
+                which chip to deselect. The press confirms first (see
+                confirmReadySubset) — it is a live publish like any other. */}
+            {blockedCount > 0 && readyCount > 0 ? (
+                <View style={styles.partial}>
+                    <FontAwesomeIcon icon={faTriangleExclamation} size={12} color={colors.orange} />
+                    <View style={styles.partialBody}>
+                        <Text style={styles.variationNoteText}>
+                            {readyCount === 1 ? "1 account is" : `${readyCount} accounts are`} ready
+                            to go. {waitingOn}.
+                        </Text>
+                        <Pressable
+                            onPress={confirmReadySubset}
+                            disabled={publishing}
+                            style={({ pressed }) => [styles.partialBtn, pressed && styles.pressed]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Post to the ${readyCount} that are ready and leave the rest`}
+                        >
+                            <Text style={styles.partialBtnText}>
+                                Post to the {readyCount === 1 ? "one" : readyCount} that{" "}
+                                {readyCount === 1 ? "is" : "are"} ready
+                            </Text>
+                        </Pressable>
+                    </View>
+                </View>
+            ) : null}
+
             <DestinationPicker
                 socialAccounts={socialAccounts}
                 destinations={destinations}
@@ -302,7 +459,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
                         !canProceed && styles.modeCardDisabled,
                         pressed && styles.pressed,
                     ]}
-                    onPress={() => setStep("now")}
+                    onPress={openNowStep}
                     disabled={!canProceed}
                     accessibilityRole="button"
                     accessibilityLabel="Post now — goes live immediately"
@@ -352,16 +509,33 @@ const PublishModal: React.FC<PublishModalProps> = ({
                 This posts to {accountLabel} right away. Once it&apos;s live you can&apos;t undo it
                 from Trendly.
             </Text>
+            {/* ── What the partial press is NOT doing ──────────────────────
+                Said on the confirm rather than only on the button, because
+                this is the screen where the act becomes irreversible. It
+                states only what is certain: the blocked accounts are not being
+                posted to and stay selected on the post. It does NOT promise
+                they go out by themselves later — nothing in the app does that,
+                and a confirm is the last place to put a promise nobody keeps. */}
+            {onlySubset && blockedCount > 0 ? (
+                <Text style={styles.confirmBody}>
+                    {blockedCount === 1 ? "The account" : `The ${blockedCount} accounts`} that
+                    {blockedCount === 1 ? " isn't" : " aren't"} ready{" "}
+                    {blockedCount === 1 ? "is" : "are"} not posted to and{" "}
+                    {blockedCount === 1 ? "stays" : "stay"} on this post.
+                </Text>
+            ) : null}
             <Pressable
                 style={({ pressed }) => [
                     styles.primaryBtn,
                     publishing && styles.primaryBtnDisabled,
                     pressed && styles.pressed,
                 ]}
-                onPress={() => onPublish("now")}
+                onPress={() => onPublish("now", onlySubset ?? undefined)}
                 disabled={publishing}
                 accessibilityRole="button"
-                accessibilityLabel="Post now"
+                accessibilityLabel={
+                    onlySubset ? `Post now to the ${confirmCount} that are ready` : "Post now"
+                }
             >
                 {publishing ? (
                     <ActivityIndicator size="small" color={colors.onPrimary} />
@@ -374,7 +548,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
             </Pressable>
             <Pressable
                 style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                onPress={() => setStep("mode")}
+                onPress={backToMode}
                 disabled={publishing}
                 accessibilityRole="button"
                 accessibilityLabel="Back"
@@ -417,7 +591,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
             </Pressable>
             <Pressable
                 style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                onPress={() => setStep("mode")}
+                onPress={backToMode}
                 disabled={publishing}
                 accessibilityRole="button"
                 accessibilityLabel="Back"
@@ -545,6 +719,53 @@ function useStyles(colors: ReturnType<typeof Colors>, xl: boolean) {
             fontSize: fs(12),
             lineHeight: lh(17),
             color: colors.textSecondary,
+        },
+        // ⚠️ colors.tag, not the aliceBlue the two notes above use. Those
+        // carry secondary text only; these rows name the platform in
+        // colors.text, which is WHITE in dark mode and unreadable on a fixed
+        // pale blue. tag is theme-resolved, so both read in both themes.
+        perDest: {
+            gap: 6,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: colors.tag,
+            marginBottom: 12,
+        },
+        perDestRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+        perDestDot: { width: 7, height: 7, borderRadius: 999 },
+        perDestText: {
+            flex: 1,
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            color: colors.textSecondary,
+        },
+        perDestName: { fontWeight: "700", color: colors.text },
+        partial: {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: colors.tag,
+            marginBottom: 12,
+        },
+        partialBody: { flex: 1, gap: 8, alignItems: "flex-start" },
+        partialBtn: {
+            backgroundColor: colors.primary,
+            borderRadius: 999,
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            shadowColor: colors.primary,
+            shadowOffset: { width: 0, height: 3 },
+            shadowRadius: 10,
+            shadowOpacity: 0.3,
+            elevation: 3,
+        },
+        partialBtnText: {
+            fontSize: fs(12),
+            lineHeight: lh(16),
+            fontWeight: "700",
+            color: colors.onPrimary,
         },
         divider: {
             height: 18,

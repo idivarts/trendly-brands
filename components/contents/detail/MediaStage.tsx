@@ -66,6 +66,15 @@ import { recordAsset } from "@/hooks/use-asset-library";
 import AssetsPanel from "./AssetsPanel";
 import MediaAssetPreview from "./MediaAssetPreview";
 import MediaLaneCards from "./MediaLaneCards";
+import PlatformMediaTiles from "./PlatformMediaTiles";
+import {
+    platformMediaTiles,
+    platformMediaWorthShowing,
+    type MediaVariation,
+} from "./platform-media";
+// Aliased: `Platform` is react-native's own import in this file, and the
+// collision makes `Platform[]` silently mean the RN module.
+import type { Platform as ContentPlatform } from "@/shared-libs/firestore/trendly-pro/constants/platform";
 import { clearLabelFor, laneIsReversible, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
 import {
     acceptedAssetKinds,
@@ -111,6 +120,23 @@ interface MediaStageProps {
     onClearMedia: () => void;
     /** When true the media is read-only (content is scheduled or posted). */
     readOnly?: boolean;
+    /**
+     * The destinations this post targets, and their variations.
+     *
+     * ⚠️ Needed because the media above is no longer the media. A design can
+     * hold one cut per platform, and each cut's films land on THAT platform's
+     * variation `attachments` — so the stage draws one film while two others
+     * exist, and nothing on the page says so. These two props are what let the
+     * row underneath answer "what does each platform actually get".
+     *
+     * Both absent is the normal case for a post whose destinations all publish
+     * the same thing, and nothing is drawn.
+     */
+    platforms?: ContentPlatform[];
+    variations?: MediaVariation[];
+    /** The post's caption and hashtags, for reading what each platform inherits. */
+    caption?: string;
+    hashtags?: string;
 }
 
 const videoUrlOf = (a: Attachment): string | null =>
@@ -131,6 +157,10 @@ const MediaStage: React.FC<MediaStageProps> = ({
     openingDesign,
     onClearMedia,
     readOnly = false,
+    platforms,
+    variations,
+    caption = "",
+    hashtags = "",
 }) => {
     const theme = useTheme();
     const colors = Colors(theme);
@@ -168,6 +198,28 @@ const MediaStage: React.FC<MediaStageProps> = ({
     );
     const [pickedLane, setPickedLane] = useState<MediaLane | null>(null);
     const lane = resolvedLane ?? pickedLane;
+
+    // What each destination is actually going to post. Pure, tested, and the
+    // same merge the publisher runs: components/contents/detail/platform-media.ts.
+    const platformMediaInput = useMemo(
+        () => ({
+            platforms: platforms ?? [],
+            attachments,
+            caption,
+            hashtags,
+            variations,
+            multi: spec.multi,
+        }),
+        [platforms, attachments, caption, hashtags, variations, spec.multi]
+    );
+    const showPlatformTiles = useMemo(
+        () => platformMediaWorthShowing(platformMediaInput),
+        [platformMediaInput]
+    );
+    const tiles = useMemo(
+        () => (showPlatformTiles ? platformMediaTiles(platformMediaInput) : []),
+        [showPlatformTiles, platformMediaInput]
+    );
 
     // Once the data commits a lane, drop the local pick so the two can't disagree
     // (e.g. the user picks "generate", the generation lands, `source` takes over).
@@ -955,6 +1007,34 @@ const MediaStage: React.FC<MediaStageProps> = ({
             </SectionLabel>
             <View style={styles.card} onLayout={onStageLayout}>
                 {renderBody()}
+
+                {/* ── One tile per platform ────────────────────────────────
+                    Under the stage rather than instead of it: the stage is
+                    still what the post is, and these say where each
+                    destination's own copy of it stands. Drawn only when they
+                    genuinely differ — see platformMediaWorthShowing. */}
+                {showPlatformTiles ? (
+                    <PlatformMediaTiles
+                        tiles={tiles}
+                        onOpen={(t) => {
+                            const first = t.attachments.find(
+                                (a) => !!(a.imageUrl || a.playUrl || a.appleUrl)
+                            );
+                            if (!first) return;
+                            const video = videoUrlOf(first);
+                            if (first.imageUrl && !first.playUrl) {
+                                setPreviewImageUrl(first.imageUrl);
+                                setPreviewVideoUrl(null);
+                            } else if (video) {
+                                setPreviewVideoUrl(video);
+                                setPreviewImageUrl(null);
+                            } else {
+                                return;
+                            }
+                            setPreviewOpen(true);
+                        }}
+                    />
+                ) : null}
 
                 {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
