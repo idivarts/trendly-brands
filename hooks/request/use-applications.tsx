@@ -148,7 +148,9 @@ const useApplications = ({
                 throw new Error(`Accept failed: ${(res as any)?.status || "unknown"}`);
             }
             await (res as any).json();
-            await connectUser();
+            // force: accepting the application is what created the channel, so a
+            // refusal cached before this point is stale.
+            await connectUser(true);
             Toaster.success("Application accepted successfully");
             fetchApplications();
             handleActionModalClose();

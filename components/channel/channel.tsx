@@ -61,7 +61,9 @@ const ChannelNative = () => {
 
     const { isStreamConnected } = useChatContext()
     const fetchChannel = async () => {
-        await connectUser()
+        // force: arriving at a specific channel means chat exists for this
+        // account, so a refusal cached at boot must not leave a dead screen.
+        await connectUser(true)
         const channels = await client.queryChannels({ cid });
         setChannel(channels[0]);
 

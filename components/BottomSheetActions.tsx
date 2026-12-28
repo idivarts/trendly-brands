@@ -135,7 +135,8 @@ const BottomSheetActions = ({
                 }).then(async (res) => {
                     Toaster.success("Application accepted successfully");
                     const body = await res.json()
-                    await connectUser();
+                    // force: the accept call above created the channel.
+                    await connectUser(true);
                     router.navigate(`/channel/${body.channel.cid}`);
                 })
                 handleClose();
