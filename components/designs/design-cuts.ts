@@ -345,17 +345,31 @@ export function cutMedia(
     return { kind: "none", reason: cutEmptyReason(chip) };
 }
 
-/** Why a cut has nothing to show, in the words of its own state. */
+/**
+ * Why a cut has nothing to show, in the words of its own state.
+ *
+ * ⚠️ These sentences must not promise what THIS studio can do. The brief says
+ * "the web render path takes the same parameter", and it does not: the
+ * backend's render endpoint takes `{force, quality}` and renders the design's
+ * own index.html, so Export HERE renders the master and nothing else. A cut's
+ * film comes from a per-cut export in Trendly Studio on the desktop.
+ *
+ * The first version of this said "Export renders every cut this design has",
+ * which read perfectly and was false — a user would have pressed Export,
+ * watched the master render, and been left wondering why four chips still said
+ * "No film yet". Saying where the film actually comes from costs one sentence
+ * and saves that.
+ */
 export function cutEmptyReason(chip: CutChip): string {
     switch (chip.state) {
         case "rendering":
             return "This cut is rendering. Its film appears here when it lands.";
         case "failed":
-            return "This cut's last render failed. Export again to try it.";
+            return "This cut's last render failed. Export it again from Trendly Studio on your computer.";
         case "stale":
             return "This cut was rendered and then edited, and its file is gone.";
         default:
-            return "This cut has not been rendered yet. Export renders every cut this design has.";
+            return "This cut has not been rendered yet. Export it from Trendly Studio on your computer — Export here renders the master.";
     }
 }
 

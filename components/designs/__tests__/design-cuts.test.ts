@@ -355,12 +355,30 @@ describe("cutMedia", () => {
 describe("cutEmptyReason", () => {
     const base = cutChips(threeCuts)[1];
 
-    it("tells a pending cut that Export is what renders it", () => {
-        expect(cutEmptyReason({ ...base, state: "pending" })).toContain("Export renders every cut");
+    it("sends a pending cut to the desktop, because Export HERE renders the master", () => {
+        // ⚠️ This used to assert "Export renders every cut", which read
+        // perfectly and was false. The backend's render endpoint takes
+        // {force, quality} and renders the design's own index.html — there is
+        // no cut parameter — so a user who pressed Export here would have
+        // watched the master render and been left wondering why four chips
+        // still said "No film yet".
+        const reason = cutEmptyReason({ ...base, state: "pending" });
+        expect(reason).toContain("Trendly Studio");
+        expect(reason).toContain("Export here renders the master");
+        expect(reason).not.toContain("Export renders every cut");
     });
 
     it("offers the next step on a failure rather than only naming it", () => {
-        expect(cutEmptyReason({ ...base, state: "failed" })).toContain("Export again");
+        expect(cutEmptyReason({ ...base, state: "failed" })).toContain("Export it again");
+    });
+
+    it("promises nothing this studio cannot do", () => {
+        // A blanket guard: no empty-cut sentence may claim that pressing
+        // Export on the web produces that cut's film.
+        for (const state of ["pending", "rendering", "failed", "stale"] as const) {
+            const reason = cutEmptyReason({ ...base, state });
+            expect(reason).not.toMatch(/Export renders (every|all|each)/i);
+        }
     });
 });
 
