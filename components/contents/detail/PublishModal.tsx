@@ -13,6 +13,7 @@ import {
     faCalendarDays,
     faLayerGroup,
     faPaperPlane,
+    faTriangleExclamation,
     faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
@@ -38,7 +39,11 @@ import {
     isScheduleInPast,
     toTimeString,
 } from "./schedule-presets";
-import { destinationBlockMap, PublishReadinessInput } from "./publish-readiness";
+import {
+    destinationBlockMap,
+    destinationWarnings,
+    PublishReadinessInput,
+} from "./publish-readiness";
 
 // ─── PublishModal ─────────────────────────────────────────────────────────────
 // Two steps, because "post now" and "schedule" are different decisions and used
@@ -176,6 +181,20 @@ const PublishModal: React.FC<PublishModalProps> = ({
             platforms,
         });
     }, [visible, blockedCount, blockedReasons, destinations]);
+    /*
+     * What the selected destinations will do DIFFERENTLY — a carousel losing
+     * its motion slides on LinkedIn, or its eleventh slide on Instagram.
+     *
+     * Not blocks: both publishes succeed, and both succeed as something other
+     * than what the strip shows. The publisher reports them in its own result,
+     * which arrives minutes after the post is live and the choice is no longer
+     * the user's. Said here it is still theirs.
+     */
+    const carouselWarnings = useMemo(
+        () => destinationWarnings(destinations, readiness),
+        [destinations, readiness]
+    );
+
     const scheduleValid = !isScheduleInPast(scheduledAt);
 
     // Which selected destinations will post from their own variation.
@@ -255,6 +274,13 @@ const PublishModal: React.FC<PublishModalProps> = ({
                     </Text>
                 </View>
             ) : null}
+
+            {carouselWarnings.map((w) => (
+                <View key={w.message} style={styles.carouselWarning}>
+                    <FontAwesomeIcon icon={faTriangleExclamation} size={12} color={colors.orange} />
+                    <Text style={styles.variationNoteText}>{w.message}</Text>
+                </View>
+            ))}
 
             <DestinationPicker
                 socialAccounts={socialAccounts}
@@ -495,6 +521,17 @@ function useStyles(colors: ReturnType<typeof Colors>, xl: boolean) {
             marginBottom: 12,
         },
         variationNote: {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: colors.aliceBlue,
+            marginBottom: 12,
+        },
+        // The variation note's shape, because it is the same kind of thing: an
+        // inline sentence about what will happen, not a field that needs fixing.
+        carouselWarning: {
             flexDirection: "row",
             alignItems: "flex-start",
             gap: 8,

@@ -67,7 +67,15 @@ import AssetsPanel from "./AssetsPanel";
 import MediaAssetPreview from "./MediaAssetPreview";
 import MediaLaneCards from "./MediaLaneCards";
 import { clearLabelFor, laneIsReversible, lanesFor, MediaLane, MediaSource, resolveMediaLane } from "./media-lane";
-import { aspectError, MEDIA_SPEC, parseAspectRatio, previewAspect } from "./media-spec";
+import {
+    acceptedAssetKinds,
+    aspectError,
+    MEDIA_SPEC,
+    parseAspectRatio,
+    pickerMediaType,
+    previewAspect,
+    remainingAssetSlots,
+} from "./media-spec";
 import { track } from "@/shared-libs/utils/analytics";
 
 /** Tallest a preview may get, so a 9:16 design doesn't push the page apart. */
@@ -256,15 +264,41 @@ const MediaStage: React.FC<MediaStageProps> = ({
         (picked: IAsset[]) => {
             if (!picked.length) return;
             setError(null);
+            // The same cap as the upload path. The library panel can hand
+            // over several at once, and Instagram drops everything past the
+            // tenth child without a word, so the surplus is turned away here
+            // rather than at publish — see remainingAssetSlots.
             const next = picked.map(attachmentFor);
-            onAttachmentsChange(spec.multi ? [...attachments, ...next] : [next[0]]);
+            if (!spec.multi) {
+                onAttachmentsChange([next[0]]);
+                setPickedLane("upload");
+                track("content_media_from_library", {
+                    count: 1,
+                    sources: Array.from(new Set(picked.map((a) => a.source))).join(","),
+                });
+                return;
+            }
+            const slots = remainingAssetSlots(contentType, attachments.length);
+            const taken = Number.isFinite(slots) ? next.slice(0, slots) : next;
+            if (!taken.length) {
+                setError(
+                    `A carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides. Remove one to add another.`
+                );
+                return;
+            }
+            onAttachmentsChange([...attachments, ...taken]);
             setPickedLane("upload");
+            if (taken.length < next.length) {
+                setError(
+                    `Added ${taken.length} — a carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides.`
+                );
+            }
             track("content_media_from_library", {
-                count: next.length,
+                count: taken.length,
                 sources: Array.from(new Set(picked.map((a) => a.source))).join(","),
             });
         },
-        [attachmentFor, attachments, spec.multi, onAttachmentsChange]
+        [attachmentFor, attachments, contentType, spec.multi, onAttachmentsChange]
     );
 
     /** Returns true when at least one asset was uploaded. */
@@ -272,33 +306,80 @@ const MediaStage: React.FC<MediaStageProps> = ({
         setError(null);
         try {
             if (spec.multi) {
-                const picked = await pickMediaMulti(spec.kind === "video" ? "video" : "image");
+                // ⚠️ How many MORE will fit, not how many exist. A carousel
+                // stops at ten on Instagram, which publishes the first ten
+                // children and ignores the rest IN SILENCE — so the eleventh
+                // must never be picked, rather than be arranged, looked at,
+                // and quietly not published. 0 means full.
+                const slots = remainingAssetSlots(contentType, attachments.length);
+                if (slots <= 0) {
+                    setError(
+                        `A carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides. Remove one to add another.`
+                    );
+                    return false;
+                }
+                // ⚠️ pickerMediaType, NOT spec.kind. For a carousel this is
+                // "all", so the gallery shows video files too — without it a
+                // motion slide could not be added by hand at all, because the
+                // picker never offered one. See media-spec.ts.
+                const picked = await pickMediaMulti(
+                    pickerMediaType(contentType),
+                    Number.isFinite(slots) ? slots : 0
+                );
                 if (!picked.length) return false;
 
-                const valid = picked.filter((p) => !aspectError(contentType, p.width, p.height));
+                const valid = picked.filter((p) => !aspectError(contentType, p.width, p.height, p.type));
                 if (!valid.length) {
-                    setError(aspectError(contentType, picked[0].width, picked[0].height));
+                    setError(aspectError(contentType, picked[0].width, picked[0].height, picked[0].type));
+                    return false;
+                }
+
+                // ⚠️ CLAMPED HERE, not only at the picker.
+                //
+                // `slots` goes to pickMediaMulti as its selectionLimit, and
+                // on native that is enough. On WEB it is not: expo-image-
+                // picker's web implementation ignores selectionLimit
+                // entirely — it only sets `multiple` on the <input> — so a
+                // brand on the web app could select fourteen files for an
+                // empty carousel and attach all fourteen. They would then be
+                // arranged, looked at, and quietly not published, because
+                // Instagram takes the first ten and ignores the rest without
+                // comment. The library path beside this one already clamps;
+                // this is the same rule on the upload path.
+                const room = Number.isFinite(slots) ? Math.max(slots, 0) : valid.length;
+                const takeable = valid.slice(0, room);
+                if (!takeable.length) {
+                    setError(
+                        `A carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides. Remove one to add another.`
+                    );
                     return false;
                 }
 
                 setUploading(true);
-                const uploaded = await Promise.all(valid.map(uploadAndFile));
+                const uploaded = await Promise.all(takeable.map(uploadAndFile));
                 onAttachmentsChange([...attachments, ...uploaded]);
 
-                const skipped = picked.length - valid.length;
-                if (skipped > 0) {
+                const overflow = valid.length - takeable.length;
+                if (overflow > 0) {
                     setError(
-                        `${skipped} ${skipped === 1 ? "image was" : "images were"} skipped — slides need ${spec.aspectLabel}.`
+                        `Added ${takeable.length} — a carousel holds ${MEDIA_SPEC[contentType].maxAssets} slides.`
+                    );
+                }
+                const skipped = picked.length - valid.length;
+                if (skipped > 0 && overflow === 0) {
+                    // "slides", not "images": one of them may have been a video.
+                    setError(
+                        `${skipped} ${skipped === 1 ? "slide was" : "slides were"} skipped — slides need ${spec.aspectLabel}.`
                     );
                 }
                 return true;
             }
 
             const cropAspect = spec.aspectRatios[0] ? parseAspectRatio(spec.aspectRatios[0]) : undefined;
-            const picked = await pickMedia(spec.kind === "video" ? "video" : "image", cropAspect);
+            const picked = await pickMedia(pickerMediaType(contentType), cropAspect);
             if (!picked) return false;
 
-            const ratioError = aspectError(contentType, picked.width, picked.height);
+            const ratioError = aspectError(contentType, picked.width, picked.height, picked.type);
             if (ratioError) {
                 setError(ratioError);
                 return false;
@@ -861,7 +942,10 @@ const MediaStage: React.FC<MediaStageProps> = ({
                     // Several at a time only where several can land: on a
                     // single-image post the second pick would replace the first.
                     onPickMany={spec.multi ? handleLibraryPick : undefined}
-                    kinds={[(spec.kind === "video" ? "video" : "image") as AssetKind]}
+                    // A carousel takes both — the library must offer the
+                    // videos too, or a motion slide can only ever arrive from
+                    // a design export.
+                    kinds={acceptedAssetKinds(contentType) as AssetKind[]}
                 />
 
                 {previewOpen ? (
