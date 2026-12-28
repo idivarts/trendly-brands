@@ -942,10 +942,33 @@ const CreateContentScreen = () => {
     // Publish now / schedule. Persists the latest edits + destinations to
     // Firestore so the backend reads fresh data, then calls the publish /
     // schedule endpoint (functions/trendly_v2 → internal/trendlyapis/publishing).
-    const handlePublish = useCallback(async (mode: ScheduleMode = scheduleMode) => {
+    //
+    // ⚠️ `onlyDestinations` narrows the PUBLISH, never the post. It is the
+    // ready subset of a post that cannot go out everywhere yet, and it travels
+    // in the request body — `updateContent` below still writes the FULL
+    // destination list, because that list is the post's own and the accounts
+    // that are waiting have to still be on it when their cut lands. Narrowing
+    // the field instead is what the modal used to do, and it dropped them for
+    // good. Publish-now only: a scheduled subset would freeze a decision that
+    // the scheduled time may well have undone.
+    const handlePublish = useCallback(async (
+        mode: ScheduleMode = scheduleMode,
+        onlyDestinations?: string[]
+    ) => {
         if (!contentId || publishing || destinations.length === 0 || locked) return;
         const brandId = selectedBrand?.id;
         if (!brandId) return;
+
+        // Only ever applied to a live publish, and only when it really is a
+        // subset — an empty list means "everything" to the backend, so sending
+        // one would say nothing while looking like it said something.
+        const only = mode === "now" ? (onlyDestinations ?? []).filter(Boolean) : [];
+        // The destinations this request actually sends to, for the analytics
+        // below: reporting the whole selection would overstate a partial send.
+        const sentDestinations =
+            only.length > 0
+                ? destinations.filter((d) => only.includes(d.socialAccountId))
+                : destinations;
 
         // Derive the precise publish epoch: "now" → current time; otherwise the
         // selected date combined with the chosen HH:MM (via the same
@@ -1003,7 +1026,13 @@ const CreateContentScreen = () => {
             if (mode === "now") {
                 const res = await HttpWrapper.fetch(
                     `/api/v2/brands/${brandId}/contents/${contentId}/publish`,
-                    { method: "POST" }
+                    only.length > 0
+                        ? {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ onlyDestinations: only }),
+                          }
+                        : { method: "POST" }
                 );
                 if (!res.ok) throw new Error(`Publish failed (${res.status})`);
                 // Publishing runs async on the backend (queued). Flip to
@@ -1040,7 +1069,7 @@ const CreateContentScreen = () => {
             // The request itself failed, so nothing was queued and the pipeline
             // listener will never report an outcome — record the failure here.
             track("content_published", {
-                platforms: destinations.map((d) => d.platform),
+                platforms: sentDestinations.map((d) => d.platform),
                 mode,
                 success: false,
                 failure_reason: "request_failed",

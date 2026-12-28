@@ -802,12 +802,18 @@ export function destinationReadiness(
 /**
  * The destinations that can go out now.
  *
- * ── Why the subset is made HERE and not asked of the backend ─────────────
- * The publish endpoint takes whatever destinations it is given, so "publish to
- * the ready ones" is the selection minus the blocked ones — a change the UI can
- * make, and the only one it can make, since the endpoint derives no subset of
- * its own (only RetryPublish does, server-side). A blocked destination left in
- * would be attempted and fail, landing the whole post in `partially_failed`.
+ * ── Why the subset is worked out HERE ─────────────────────────────────────
+ * Because only this side knows what is missing before anything is attempted.
+ * The backend's own idea of a subset is derived from results that already
+ * exist — RetryPublish reads the destinations that FAILED — and a blocked
+ * destination has not failed yet; left in a publish it would be attempted and
+ * fail, landing the whole post in `partially_failed`.
+ *
+ * ⚠️ IT IS NOT APPLIED TO THE POST. `/publish` takes the ids as
+ * `{onlyDestinations}` in the request, so this answer rides along with a
+ * publish and leaves the post's own `destinations` field — a persisted field —
+ * exactly as the user set it. Writing it back there instead took the blocked
+ * accounts off the post for good.
  */
 export function readyDestinations(
     destinations: SocialDestination[],

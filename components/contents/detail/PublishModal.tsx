@@ -88,7 +88,17 @@ export interface PublishModalProps {
     onDateChange: (next: Date) => void;
     timeOfPosting: string;
     onTimeChange: (t: string) => void;
-    onPublish: (mode: ScheduleMode) => void;
+    /**
+     * Publish or schedule.
+     *
+     * `onlyDestinations` narrows a PUBLISH-NOW to those socialAccountIds — the
+     * ready subset of a post that cannot go out everywhere yet. Absent means
+     * every selected destination, which is every other press. It never
+     * accompanies "scheduled": a destination is waiting on a cut that may well
+     * have rendered by the scheduled time, so freezing the subset now would
+     * drop a destination that would have been ready.
+     */
+    onPublish: (mode: ScheduleMode, onlyDestinations?: string[]) => void;
     publishing: boolean;
     /** Content fields the per-destination readiness checks need. */
     readiness: PublishReadinessInput;
@@ -122,12 +132,32 @@ const PublishModal: React.FC<PublishModalProps> = ({
     const styles = useStyles(colors, xl);
 
     const [step, setStep] = useState<Step>("mode");
+    /**
+     * The destinations this confirm will publish to, when it is a SUBSET of
+     * the selection. Null is "everything selected", which is every press but
+     * the partial one.
+     *
+     * Held in state rather than recomputed at the confirm because the user has
+     * already been told a number: the confirm says "goes live on 2 accounts",
+     * and a set re-derived a second later could quietly be a different two.
+     */
+    const [onlySubset, setOnlySubset] = useState<string[] | null>(null);
 
     // Reopening always starts at the mode choice — a half-finished step from a
-    // previous open must never be what greets the user.
+    // previous open must never be what greets the user, and a subset chosen
+    // against a readiness that has since changed must never survive into one.
     useEffect(() => {
-        if (visible) setStep("mode");
+        if (visible) {
+            setStep("mode");
+            setOnlySubset(null);
+        }
     }, [visible]);
+
+    /** Back to the choice, dropping any subset the user had picked. */
+    const backToMode = () => {
+        setOnlySubset(null);
+        setStep("mode");
+    };
 
     // The parent stores date and time-of-day separately (they're separate fields
     // on the content doc), but the user decides about ONE moment. Compose on the
@@ -147,7 +177,14 @@ const PublishModal: React.FC<PublishModalProps> = ({
         if (!timeOfPosting || isScheduleInPast(scheduledAt)) {
             applyScheduledAt(defaultScheduleAt());
         }
+        setOnlySubset(null);
         setStep("schedule");
+    };
+
+    /** The whole selection, confirmed. */
+    const openNowStep = () => {
+        setOnlySubset(null);
+        setStep("now");
     };
 
     const blockedReasons = useMemo(
@@ -155,12 +192,16 @@ const PublishModal: React.FC<PublishModalProps> = ({
         [destinations, platformOptions, readiness]
     );
 
-    // A destination that can't publish yet blocks the whole send, rather than
-    // being quietly dropped. The publish endpoint takes no destination subset
-    // (only RetryPublish derives one server-side), so there is no way to
-    // actually skip one — it would be attempted and fail, landing the content in
-    // `partially_failed`. Better to say so now: the fix is either filling the
-    // field right above, or one tap to deselect.
+    // A destination that can't publish yet blocks the two WHOLE-SELECTION
+    // presses, rather than being quietly dropped from them: left in, it would
+    // be attempted and fail, landing the content in `partially_failed`. Better
+    // to say so now — the fix is either filling the field right above, or one
+    // tap to deselect.
+    //
+    // Skipping one is a deliberate, separate press (see confirmReadySubset),
+    // which narrows the REQUEST rather than the post. Not folded into these
+    // two: "Post now" meaning "post to some of these" is the silent narrowing
+    // all over again, with the user's own word for it.
     const readyCount = destinations.filter((d) => !blockedReasons.has(d.socialAccountId)).length;
     const blockedCount = destinations.length - readyCount;
     const canProceed = readyCount > 0 && blockedCount === 0 && !publishing;
@@ -183,27 +224,37 @@ const PublishModal: React.FC<PublishModalProps> = ({
     const waitingOn = useMemo(() => waitingOnSentence(perDestination), [perDestination]);
 
     /**
-     * Take the destinations that cannot go out OFF the selection.
+     * Publish to the destinations that CAN go out, and leave the rest alone.
      *
-     * ⚠️ IT DOES NOT PUBLISH, and it cannot. `/publish` and `/schedule` accept
-     * no destination body: PublishNow reads `ct.Destinations` off the document
-     * and passes no `only` set, and the subset path in PublishContent exists
-     * for RetryPublish alone, which derives it server-side from the failed
-     * results (publishing/handlers.go). So the only subset this screen can
-     * make is the selection, and the selection IS the post's persisted
-     * `destinations` field — removing an account removes it from the post
-     * until someone selects it again.
+     * A post ready on some platforms and not others should be able to go out to
+     * the ready ones — one press rather than a per-chip hunt. `/publish` now
+     * takes `{onlyDestinations}` and hands it to SeedPublishing and
+     * ScheduleMessage.OnlyDestinations, the path Retry has always used
+     * (publishing/handlers.go), so the subset is the REQUEST.
      *
-     * This was labelled "Post to the N that are ready" and its comment said the
-     * blocked ones "stay on the post and go out when whatever they are waiting
-     * on arrives". Both were false: the press called no publish at all, and it
-     * dropped the blocked accounts from a persisted field, so when a cut
-     * finally rendered there was no destination left to send it to. It now
-     * says what it does, and the user still presses Post now or Schedule
-     * afterwards — which keeps the irreversible step behind its own confirm.
+     * ⚠️ IT MUST NOT TOUCH `destinations`. That is the post's own persisted
+     * field, written by updateContent on every save and publish — narrowing it
+     * is what this used to do, and it took the blocked accounts off the post
+     * for good, so when their cut finally rendered there was no destination
+     * left to publish to. The selection is left exactly as the user set it and
+     * the subset rides on the request instead.
+     *
+     * ⚠️ PUBLISH-NOW ONLY, never scheduled: a destination is blocked because
+     * its cut has not rendered, and by a scheduled time it may well have.
+     * Freezing the subset now would drop a destination that would have been
+     * ready by then.
+     *
+     * Confirmed like any other live publish — it goes to the "now" step rather
+     * than sending from here. It is the same irreversible act, over fewer
+     * accounts.
      */
-    const deselectBlocked = () => {
-        onDestinationsChange(readyDestinations(destinations, platformOptions, readiness));
+    const confirmReadySubset = () => {
+        setOnlySubset(
+            readyDestinations(destinations, platformOptions, readiness).map(
+                (d) => d.socialAccountId
+            )
+        );
+        setStep("now");
     };
 
     // Which gate actually stops people, and on which platforms. Reported once
@@ -253,7 +304,12 @@ const PublishModal: React.FC<PublishModalProps> = ({
     // Posting cap is a free-plan entitlement (maxPostsPerMonth; -1 = unlimited).
     const { maxPostsPerMonth } = useEntitlements();
 
-    const accountLabel = readyCount === 1 ? "1 account" : `${readyCount} accounts`;
+    // How many accounts the confirm is about. The frozen subset when there is
+    // one, so the number the user is asked to confirm cannot drift away from
+    // the set that will actually be sent — a snapshot landing mid-confirm can
+    // change `readyCount` under it, and the subset deliberately does not move.
+    const confirmCount = onlySubset ? onlySubset.length : readyCount;
+    const accountLabel = confirmCount === 1 ? "1 account" : `${confirmCount} accounts`;
 
     const header = () => {
         const titles: Record<Step, { title: string; subtitle: string }> = {
@@ -270,7 +326,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
                     </View>
                 ) : (
                     <Pressable
-                        onPress={() => setStep("mode")}
+                        onPress={backToMode}
                         disabled={publishing}
                         style={({ pressed }) => [styles.headIcon, pressed && styles.pressed]}
                         accessibilityRole="button"
@@ -354,13 +410,11 @@ const PublishModal: React.FC<PublishModalProps> = ({
             ) : null}
 
             {/* ── Ready on some, waiting on others ─────────────────────────
-                The post can go out to the ones that are ready, by taking the
-                rest off the selection — which is all this screen can do, since
-                the publish endpoint reads the post's own destination list (see
-                deselectBlocked). Said with the reason and with the one press
-                that does it, rather than leaving the user to work out which
-                chip to deselect — and said as REMOVAL, because that is what the
-                press performs and the accounts come off the post. */}
+                The post goes out to the ones that are ready, and the rest stay
+                selected on the post. Said with the reason and with the one
+                press that does it, rather than leaving the user to work out
+                which chip to deselect. The press confirms first (see
+                confirmReadySubset) — it is a live publish like any other. */}
             {blockedCount > 0 && readyCount > 0 ? (
                 <View style={styles.partial}>
                     <FontAwesomeIcon icon={faTriangleExclamation} size={12} color={colors.orange} />
@@ -369,26 +423,16 @@ const PublishModal: React.FC<PublishModalProps> = ({
                             {readyCount === 1 ? "1 account is" : `${readyCount} accounts are`} ready
                             to go. {waitingOn}.
                         </Text>
-                        <Text style={styles.variationNoteText}>
-                            Removing {blockedCount === 1 ? "it" : "them"} takes{" "}
-                            {blockedCount === 1 ? "it" : "them"} off this post so the rest can go
-                            out now. Tap the account to put {blockedCount === 1 ? "it" : "them"}{" "}
-                            back.
-                        </Text>
                         <Pressable
-                            onPress={deselectBlocked}
+                            onPress={confirmReadySubset}
                             disabled={publishing}
                             style={({ pressed }) => [styles.partialBtn, pressed && styles.pressed]}
                             accessibilityRole="button"
-                            accessibilityLabel={
-                                blockedCount === 1
-                                    ? "Remove the account that is not ready from this post"
-                                    : `Remove the ${blockedCount} accounts that are not ready from this post`
-                            }
+                            accessibilityLabel={`Post to the ${readyCount} that are ready and leave the rest`}
                         >
                             <Text style={styles.partialBtnText}>
-                                Remove the {blockedCount === 1 ? "one" : blockedCount} that{" "}
-                                {blockedCount === 1 ? "isn't" : "aren't"} ready
+                                Post to the {readyCount === 1 ? "one" : readyCount} that{" "}
+                                {readyCount === 1 ? "is" : "are"} ready
                             </Text>
                         </Pressable>
                     </View>
@@ -415,7 +459,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
                         !canProceed && styles.modeCardDisabled,
                         pressed && styles.pressed,
                     ]}
-                    onPress={() => setStep("now")}
+                    onPress={openNowStep}
                     disabled={!canProceed}
                     accessibilityRole="button"
                     accessibilityLabel="Post now — goes live immediately"
@@ -465,16 +509,33 @@ const PublishModal: React.FC<PublishModalProps> = ({
                 This posts to {accountLabel} right away. Once it&apos;s live you can&apos;t undo it
                 from Trendly.
             </Text>
+            {/* ── What the partial press is NOT doing ──────────────────────
+                Said on the confirm rather than only on the button, because
+                this is the screen where the act becomes irreversible. It
+                states only what is certain: the blocked accounts are not being
+                posted to and stay selected on the post. It does NOT promise
+                they go out by themselves later — nothing in the app does that,
+                and a confirm is the last place to put a promise nobody keeps. */}
+            {onlySubset && blockedCount > 0 ? (
+                <Text style={styles.confirmBody}>
+                    {blockedCount === 1 ? "The account" : `The ${blockedCount} accounts`} that
+                    {blockedCount === 1 ? " isn't" : " aren't"} ready{" "}
+                    {blockedCount === 1 ? "is" : "are"} not posted to and{" "}
+                    {blockedCount === 1 ? "stays" : "stay"} on this post.
+                </Text>
+            ) : null}
             <Pressable
                 style={({ pressed }) => [
                     styles.primaryBtn,
                     publishing && styles.primaryBtnDisabled,
                     pressed && styles.pressed,
                 ]}
-                onPress={() => onPublish("now")}
+                onPress={() => onPublish("now", onlySubset ?? undefined)}
                 disabled={publishing}
                 accessibilityRole="button"
-                accessibilityLabel="Post now"
+                accessibilityLabel={
+                    onlySubset ? `Post now to the ${confirmCount} that are ready` : "Post now"
+                }
             >
                 {publishing ? (
                     <ActivityIndicator size="small" color={colors.onPrimary} />
@@ -487,7 +548,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
             </Pressable>
             <Pressable
                 style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                onPress={() => setStep("mode")}
+                onPress={backToMode}
                 disabled={publishing}
                 accessibilityRole="button"
                 accessibilityLabel="Back"
@@ -530,7 +591,7 @@ const PublishModal: React.FC<PublishModalProps> = ({
             </Pressable>
             <Pressable
                 style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-                onPress={() => setStep("mode")}
+                onPress={backToMode}
                 disabled={publishing}
                 accessibilityRole="button"
                 accessibilityLabel="Back"
