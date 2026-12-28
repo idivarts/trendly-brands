@@ -855,3 +855,24 @@ export function waitingOnSentence(
     });
     return parts.join(" · ");
 }
+
+
+/**
+ * The backend's reason for a destination deliberately LEFT OUT of a publish,
+ * as opposed to one whose platform the content never targeted.
+ *
+ * ⚠️ Must match `PubSkipHeldBack` in
+ * backend-sls/internal/trendlyapis/publishing/publish.go. Two strings on either
+ * side of a language boundary: if they drift, a destination the user is waiting
+ * on silently disappears from the publish panel, which is exactly what happened
+ * while every "skipped" row was dropped as noise.
+ *
+ * It lives in this module rather than beside the panel because the panel is a
+ * React Native component and there is no renderer here to test one against —
+ * the repo's standing answer to that is a pure module with its own tests.
+ */
+export const HELD_BACK_REASON = "held back from an earlier publish, not posted yet";
+
+/** A destination that has not gone out YET, rather than one that never will. */
+export const isHeldBack = (r: { status?: string; error?: string }): boolean =>
+    r.status === "skipped" && r.error === HELD_BACK_REASON;
