@@ -22,6 +22,19 @@ export interface DesignScene {
     durationMs: number;
     trackIndex: number;
     trackKind?: string;
+    /**
+     * How this scene EXPORTS on a slides design — `data-slide` on the scene
+     * element, mirroring trendlymodels.DesignScene.Slide.
+     *
+     * ⚠️ Absent means STILL, not motion: a carousel of photographs should not
+     * have to say "still" ten times, so the attribute is omitted for the common
+     * case. Read it through `normalizeSlideKind`.
+     *
+     * It is here because what an export COSTS turns on it — a carousel of
+     * stills is N screenshots and is charged nothing, where one motion slide
+     * makes it a render (see designExportIsFree in design-status.ts).
+     */
+    slide?: string;
 }
 
 /**

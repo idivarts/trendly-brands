@@ -41,8 +41,11 @@ import {
 } from "./schedule-presets";
 import {
     destinationBlockMap,
+    destinationReadiness,
     destinationWarnings,
     PublishReadinessInput,
+    readyDestinations,
+    waitingOnSentence,
 } from "./publish-readiness";
 
 // ─── PublishModal ─────────────────────────────────────────────────────────────
@@ -161,6 +164,36 @@ const PublishModal: React.FC<PublishModalProps> = ({
     const readyCount = destinations.filter((d) => !blockedReasons.has(d.socialAccountId)).length;
     const blockedCount = destinations.length - readyCount;
     const canProceed = readyCount > 0 && blockedCount === 0 && !publishing;
+
+    // ── Readiness, per destination ───────────────────────────────────────
+    // What each destination will actually send — its own film where its cut
+    // rendered one, the post's where it did not — and whose caption goes with
+    // it. One render state for the whole post stopped being the truth when a
+    // design could hold a cut per platform.
+    const perDestination = useMemo(
+        () => destinationReadiness(destinations, platformOptions, readiness),
+        [destinations, platformOptions, readiness]
+    );
+    // Worth drawing only when the destinations are NOT all getting the same
+    // thing. Otherwise it is a list restating the chips above it.
+    const showPerDestination = useMemo(
+        () => perDestination.some((r) => r.mediaOrigin === "own" || r.captionOrigin === "own"),
+        [perDestination]
+    );
+    const waitingOn = useMemo(() => waitingOnSentence(perDestination), [perDestination]);
+
+    /**
+     * Drop the destinations that cannot go out, and send to the rest.
+     *
+     * A post ready on some platforms and not others SHOULD be able to go out to
+     * the ready ones. The publish endpoint takes whatever destinations it is
+     * given and derives no subset of its own, so the subset is the selection —
+     * which makes this one press rather than a per-chip hunt. The blocked ones
+     * stay on the post and go out when whatever they are waiting on arrives.
+     */
+    const dropBlocked = () => {
+        onDestinationsChange(readyDestinations(destinations, platformOptions, readiness));
+    };
 
     // Which gate actually stops people, and on which platforms. Reported once
     // per distinct block set rather than per render, so a user fixing one
@@ -281,6 +314,61 @@ const PublishModal: React.FC<PublishModalProps> = ({
                     <Text style={styles.variationNoteText}>{w.message}</Text>
                 </View>
             ))}
+
+            {/* ── What each destination is sending ─────────────────────────
+                One line per destination, because with per-platform cuts they
+                are no longer sending the same thing: Instagram goes out on its
+                own 9:16 film and YouTube on its 16:9, and the strip above can
+                only show one of them. Drawn only when they actually differ. */}
+            {showPerDestination ? (
+                <View style={styles.perDest}>
+                    {perDestination.map((r) => (
+                        <View key={r.socialAccountId} style={styles.perDestRow}>
+                            <View
+                                style={[
+                                    styles.perDestDot,
+                                    { backgroundColor: r.ready ? colors.green : colors.orange },
+                                ]}
+                            />
+                            <Text style={styles.perDestText} numberOfLines={1}>
+                                <Text style={styles.perDestName}>{r.label}</Text>
+                                {" — "}
+                                {r.mediaOrigin === "own" ? "its own film" : "the post's film"}
+                                {r.captionOrigin === "own" ? " · its own caption" : ""}
+                                {r.ready ? "" : ` · ${r.reason}`}
+                            </Text>
+                        </View>
+                    ))}
+                </View>
+            ) : null}
+
+            {/* ── Ready on some, waiting on others ─────────────────────────
+                The post can go out to the ones that are ready. Said with the
+                reason and with the one press that does it, rather than leaving
+                the user to work out which chip to deselect. */}
+            {blockedCount > 0 && readyCount > 0 ? (
+                <View style={styles.partial}>
+                    <FontAwesomeIcon icon={faTriangleExclamation} size={12} color={colors.orange} />
+                    <View style={styles.partialBody}>
+                        <Text style={styles.variationNoteText}>
+                            {readyCount === 1 ? "1 account is" : `${readyCount} accounts are`} ready
+                            to go. {waitingOn}.
+                        </Text>
+                        <Pressable
+                            onPress={dropBlocked}
+                            disabled={publishing}
+                            style={({ pressed }) => [styles.partialBtn, pressed && styles.pressed]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Post to the ${readyCount} that are ready and leave the rest`}
+                        >
+                            <Text style={styles.partialBtnText}>
+                                Post to the {readyCount === 1 ? "one" : readyCount} that{" "}
+                                {readyCount === 1 ? "is" : "are"} ready
+                            </Text>
+                        </Pressable>
+                    </View>
+                </View>
+            ) : null}
 
             <DestinationPicker
                 socialAccounts={socialAccounts}
@@ -545,6 +633,53 @@ function useStyles(colors: ReturnType<typeof Colors>, xl: boolean) {
             fontSize: fs(12),
             lineHeight: lh(17),
             color: colors.textSecondary,
+        },
+        // ⚠️ colors.tag, not the aliceBlue the two notes above use. Those
+        // carry secondary text only; these rows name the platform in
+        // colors.text, which is WHITE in dark mode and unreadable on a fixed
+        // pale blue. tag is theme-resolved, so both read in both themes.
+        perDest: {
+            gap: 6,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: colors.tag,
+            marginBottom: 12,
+        },
+        perDestRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+        perDestDot: { width: 7, height: 7, borderRadius: 999 },
+        perDestText: {
+            flex: 1,
+            fontSize: fs(12),
+            lineHeight: lh(17),
+            color: colors.textSecondary,
+        },
+        perDestName: { fontWeight: "700", color: colors.text },
+        partial: {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor: colors.tag,
+            marginBottom: 12,
+        },
+        partialBody: { flex: 1, gap: 8, alignItems: "flex-start" },
+        partialBtn: {
+            backgroundColor: colors.primary,
+            borderRadius: 999,
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            shadowColor: colors.primary,
+            shadowOffset: { width: 0, height: 3 },
+            shadowRadius: 10,
+            shadowOpacity: 0.3,
+            elevation: 3,
+        },
+        partialBtnText: {
+            fontSize: fs(12),
+            lineHeight: lh(16),
+            fontWeight: "700",
+            color: colors.onPrimary,
         },
         divider: {
             height: 18,

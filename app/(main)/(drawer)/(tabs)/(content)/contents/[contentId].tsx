@@ -1082,8 +1082,14 @@ const CreateContentScreen = () => {
             title,
             hashtags,
             designRenderState,
+            // ⚠️ Readiness is no longer one answer. A per-platform cut's film
+            // lands on that platform's variation, so Instagram can be ready
+            // while YouTube waits — and the gate has to read the same merge
+            // the publisher runs rather than only the generic post. Without
+            // this the modal refuses a publish the backend would make.
+            variations,
         }),
-        [contentType, attachments, caption, title, hashtags, designRenderState]
+        [contentType, attachments, caption, title, hashtags, designRenderState, variations]
     );
 
     // Guard the publish entry point. Three gates, in order of how early they can
@@ -2129,6 +2135,16 @@ const CreateContentScreen = () => {
                                     openingDesign={openingDesign}
                                     onClearMedia={handleClearMedia}
                                     readOnly={locked}
+                                    /* What each destination actually gets. A
+                                       design can hold one cut per platform and
+                                       each cut's films land on that platform's
+                                       variation, so the stage above draws one
+                                       film while others exist — these are what
+                                       let the row underneath say so. */
+                                    platforms={targetPlatforms}
+                                    variations={variations}
+                                    caption={caption}
+                                    hashtags={hashtags}
                                 />
                             )}
 

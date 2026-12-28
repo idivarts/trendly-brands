@@ -24,6 +24,18 @@ import {
     type StudioLayout,
 } from "@/components/designs/studio-panes";
 import { DesignCheckedOutBanner } from "@/components/designs/DesignCheckedOutBanner";
+import CutChips from "@/components/designs/CutChips";
+import CutOfferModal from "@/components/designs/CutOfferModal";
+import CutStage from "@/components/designs/CutStage";
+import {
+    MASTER_CUT_KEY,
+    activeCutChip,
+    cutChips,
+    cutsWorthShowing,
+    missingCutPlans,
+    shouldAskAboutCuts,
+} from "@/components/designs/design-cuts";
+import { useDesignCuts } from "@/components/designs/use-design-cuts";
 import { loadLayout, saveLayout } from "@/components/designs/studio-panes-store";
 import { type Window as ClipWindow } from "@/components/designs/timeline-drag";
 import {
@@ -37,6 +49,8 @@ import {
     isPreviewing,
     isRendering,
     resolveDesignGate,
+    resolveExportGate,
+    designExportIsFree,
     type DesignStatusFields,
 } from "@/components/designs/design-status";
 import {
@@ -72,7 +86,8 @@ import {
 import { designNameFromText, isPlaceholderName } from "@/components/designs/design-naming";
 import LoadingStripe from "@/components/designs/LoadingStripe";
 import type { Focus } from "@/types/focus";
-import { useLocalSearchParams } from "expo-router";
+import type { IDesignExport } from "@/shared-libs/firestore/trendly-pro/models/design-v3";
+import { router, useLocalSearchParams } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -129,6 +144,12 @@ interface Design extends DesignStatusFields, DesignCheckFields {
     clips?: DesignClip[];
     /** Every version this film has been — see components/designs/revisions. */
     revisions?: DesignRevision[];
+    /**
+     * Every file this design has produced, each tagged with the cut that made
+     * it. Read here rather than from the cuts endpoint, which reports how MANY
+     * files a cut has and not where they are.
+     */
+    exports?: IDesignExport[];
 }
 
 const POLL_MS = 5000;
@@ -239,6 +260,14 @@ const DesignDetail = () => {
     // bridge (components/designs/player-bridge.ts).
     const [live, setLive] = useState(false);
 
+    // ── Which cut the canvas is on ───────────────────────────────────────
+    // "" is the master, which is what every design has and most designs only
+    // ever have. Held here rather than in the chip row because the stage, the
+    // Export prompt and the strips below all read it.
+    const [activeCutKey, setActiveCutKey] = useState<string>(MASTER_CUT_KEY);
+    /** Whether the Export prompt (§7.5) is open. */
+    const [cutOfferOpen, setCutOfferOpen] = useState(false);
+
     // The stored brief is seeded ONCE, and never over text the user has
     // already typed: re-seeding on a poll would clobber their edits
     // mid-render, and seeding at all would clobber them if the first GET
@@ -334,6 +363,41 @@ const DesignDetail = () => {
             cancelled = true;
         };
     }, [brandId, designId, projectPrefix]);
+
+    // ── The chip row ─────────────────────────────────────────────────────
+    // Its own read, keyed to the revision on screen: a cut's state is DERIVED
+    // from the prefix its film was rendered from, so an edit is exactly what
+    // turns a "rendered" chip into a "rendered, then edited" one. See
+    // components/designs/use-design-cuts.ts.
+    const {
+        cuts: cutsAnswer,
+        creating: creatingCuts,
+        reload: reloadCuts,
+        createCuts,
+    } = useDesignCuts(brandId, designId, projectPrefix);
+
+    const chips = useMemo(() => cutChips(cutsAnswer), [cutsAnswer]);
+    const activeCut = useMemo(() => activeCutChip(chips, activeCutKey), [chips, activeCutKey]);
+    // A cut dropped from the desktop while this screen had it open leaves the
+    // selection pointing at nothing. activeCutChip already falls back to the
+    // master for DRAWING; this puts the state back in step so the chip row
+    // highlights what the stage is actually showing.
+    useEffect(() => {
+        if (activeCutKey !== MASTER_CUT_KEY && activeCut.key !== activeCutKey) {
+            setActiveCutKey(MASTER_CUT_KEY);
+        }
+    }, [activeCut.key, activeCutKey]);
+
+    // A render outlives the request that starts it, and a cut's film lands on
+    // the design document minutes later — so the row is re-read while one is in
+    // flight, exactly as the design itself is. Without this a chip said
+    // "Rendering" until the screen was closed and reopened.
+    const anyCutRendering = useMemo(() => chips.some((c) => c.state === "rendering"), [chips]);
+    useEffect(() => {
+        if (!anyCutRendering) return;
+        const t = setInterval(() => void reloadCuts(), POLL_MS);
+        return () => clearInterval(t);
+    }, [anyCutRendering, reloadCuts]);
 
     // A token gate the backend set has to be able to lift, or one 402 hides
     // the buttons for as long as the screen is open.
@@ -800,14 +864,141 @@ const DesignDetail = () => {
                             `${formatTokens(data.refunded)} tokens returned`,
                             "The attempt that failed has been refunded. Rendering again now."
                         );
+                    } else if (data?.cost === 0) {
+                        // ⚠️ The AUTHORITATIVE figure, and the only one worth
+                        // repeating: the endpoint answers with what it charged.
+                        // Said out loud because a user watching their balance
+                        // after an export has no other way to learn that this
+                        // one did not touch it.
+                        Toaster.success(
+                            "Exporting — this one is free",
+                            "A photo is a screenshot, not a render, so it costs nothing."
+                        );
                     } else {
                         Toaster.success("Rendering your design", "You can leave this page — we'll finish it.");
                     }
+                    // The master chip's state is the design's own render
+                    // lifecycle, so the row has just changed.
+                    void reloadCuts();
                 },
                 "Couldn't start the render"
             ),
-        [act]
+        [act, reloadCuts]
     );
+
+    // ── Export asks before it renders ────────────────────────────────────
+    // On a design with a linked post, several destinations and no cuts, the
+    // press opens the prompt instead of starting a render (§7.5, settled).
+    // Everything else — a standalone design, a single-platform post, a design
+    // whose cuts already exist — renders exactly as it did before, which is
+    // what keeps "no design ever gains a cut without someone pressing for it"
+    // true from this surface as well.
+    // ⚠️ AND a film to cut. The backend's offer is a function of the design and
+    // its post — it does not look at whether anything has been written — so on
+    // a design created from a three-platform post and not yet authored it says
+    // yes, and accepting would write cut documents pointing at files that do
+    // not exist. The Render button is already absent until there is a film;
+    // this holds the offer to the same rule.
+    const askAboutCuts = shouldAskAboutCuts(cutsAnswer) && !!design?.projectPrefix;
+    /** What accepting would create — named on the chip and in the prompt. */
+    const cutsToCreate = useMemo(() => missingCutPlans(cutsAnswer), [cutsAnswer]);
+    const exportPress = useCallback(() => {
+        if (askAboutCuts) {
+            setCutOfferOpen(true);
+            return;
+        }
+        return render();
+    }, [askAboutCuts, render]);
+
+    /**
+     * Create one cut per platform. RENDERS NOTHING.
+     *
+     * The prompt closes on success and the row fills, which is the review the
+     * two actions are kept apart for. On a second press the backend creates
+     * nothing and says so with an empty `created` — not an error, and not
+     * worth reporting as one.
+     */
+    const acceptCutOffer = useCallback(async () => {
+        const created = await createCuts();
+        if (created === null) {
+            Toaster.error("Couldn't create the cuts", "Please try again.");
+            return;
+        }
+        setCutOfferOpen(false);
+        if (created.length === 0) {
+            Toaster.success("Already cut", "This design already has a cut for every platform.");
+            return;
+        }
+        Toaster.success(
+            `${created.length} ${created.length === 1 ? "cut" : "cuts"} created`,
+            "Nothing has been rendered yet — look through them, then Export renders every one."
+        );
+    }, [createCuts]);
+
+    /** Decline the offer: export the single film unchanged, no cuts created. */
+    const declineCutOffer = useCallback(() => {
+        setCutOfferOpen(false);
+        void render();
+    }, [render]);
+
+    // ── A design made on its own can become a post ───────────────────────
+    // The post this film belongs to, created and linked in ONE transaction by
+    // the backend — a design is not client-writable (firestore.rules denies it
+    // outright, which is why renaming needed its own PATCH), so this is a
+    // backend write whichever surface asks.
+    //
+    // Pressing twice is a no-op that returns the first post's id, so the
+    // button needs no guard beyond `submitting` against a double-click, and a
+    // user who presses it twice gets one post rather than two.
+    const [newPost, setNewPost] = useState<{ contentId: string; attachedRender: boolean } | null>(
+        null
+    );
+    const [linking, setLinking] = useState(false);
+
+    const openPost = useCallback((contentId: string) => {
+        router.push(`/contents/${contentId}` as never);
+    }, []);
+
+    /**
+     * Create the post — and STAY HERE.
+     *
+     * Settled (§6.6.2): opening the post throws you out of a film you may
+     * still be editing, so the confirmation carries "Open it" and the choice
+     * stays the user's. The strip under the header is that confirmation.
+     */
+    const createPost = useCallback(async () => {
+        if (!brandId || !designId || linking) return;
+        if (design?.contentId) {
+            openPost(design.contentId);
+            return;
+        }
+        setLinking(true);
+        try {
+            const res = await HttpWrapper.fetch(
+                `/api/design/brands/${brandId}/designs/${designId}/content`,
+                { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+            );
+            const data = (await res.json()) as {
+                contentId?: string;
+                alreadyLinked?: boolean;
+                attachedRender?: boolean;
+            };
+            if (!data?.contentId) {
+                Toaster.error("Couldn't create the post", "Please try again.");
+                return;
+            }
+            setNewPost({ contentId: data.contentId, attachedRender: !!data.attachedRender });
+            // The design now carries contentId, which is what flips the button
+            // to "Open its post" — and what makes the cuts offer appear, since
+            // a standalone design is offered nothing (§7.9.3).
+            await load();
+            void reloadCuts();
+        } catch {
+            Toaster.error("Couldn't create the post", "Please try again.");
+        } finally {
+            setLinking(false);
+        }
+    }, [brandId, designId, linking, design?.contentId, openPost, load, reloadCuts]);
 
     // ⚠️ Refitted whenever the window changes, not only on a drag.
     // Someone who sized their panels on an external monitor and unplugged
@@ -885,6 +1076,13 @@ const DesignDetail = () => {
 
     const status = designStatus(design);
     const effectiveGate = resolveDesignGate(gate, tokens.state, design);
+    // ── What the EXPORT is walled by, which is not what writing is ───────
+    // A still, and a carousel of stills, is a screenshot: the backend charges
+    // it nothing and answers 200 even on an empty wallet. So the export has
+    // its own gate, and an exhausted wallet is not one of its walls. Writing
+    // keeps its own, because writing is never free.
+    const exportGate = resolveExportGate(gate, tokens.state, design);
+    const exportIsFree = designExportIsFree(design);
     const aspect = designAspect(design);
     const scenes = design?.scenes;
     const serverClips = design?.clips;
@@ -1330,7 +1528,7 @@ const DesignDetail = () => {
     const renderAction = !written ? null : (
         <Pressable
             key="render"
-            onPress={render}
+            onPress={exportPress}
             disabled={submitting || isRendering(design) || isPreviewing(design) || checkedOut}
             style={({ pressed }) => [
                 styles.headerRender,
@@ -1350,8 +1548,44 @@ const DesignDetail = () => {
                       ? "Rendering…"
                       : isPreviewing(design)
                         ? "Preparing…"
-                        : "Render"}
+                        : // ⚠️ "free" on the button, never a price. The only
+                          // authoritative figure is the one the render endpoint
+                          // answers with, and quoting our own arithmetic here is
+                          // quoting a number free to disagree with the bill.
+                          exportIsFree
+                          ? "Export · free"
+                          : "Render"}
             </Text>
+        </Pressable>
+    );
+
+    // ── Post from a design, in the header ────────────────────────────────
+    // A design has carried `contentId` as an optional field since v3 and
+    // nothing could ever set it, so a film made in the Playground was
+    // watchable and nothing else — posting it meant creating a content by
+    // hand, making a SECOND design from it, and redoing the work.
+    //
+    // Shown whatever state the film is in, deliberately. Thinking of the
+    // design first often happens before the render, and a post made early sits
+    // on the calendar while the film catches up: a later render attaches it on
+    // its own (§6.3). Only a design nobody has read yet gets no button, because
+    // until the first GET lands we cannot tell "create" from "open".
+    const postAction = !loadedOnce ? null : (
+        <Pressable
+            key="post"
+            onPress={createPost}
+            disabled={linking}
+            style={({ pressed }) => [styles.headerPost, (pressed || linking) && styles.headerRenderDim]}
+            accessibilityRole="button"
+            accessibilityLabel={design?.contentId ? "Open this design's post" : "Create a post from this design"}
+        >
+            {linking ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+                <Text style={styles.headerPostLabel}>
+                    {design?.contentId ? "Open its post" : "Create a post"}
+                </Text>
+            )}
         </Pressable>
     );
 
@@ -1366,6 +1600,12 @@ const DesignDetail = () => {
             }}
             status={status}
             gate={effectiveGate}
+            /* The wallet wall is about WRITING, which is never free. Told
+               alongside it, this is what stops that wall reading as one over
+               the export too — the backend would answer 200 for a photo on an
+               empty wallet, and the button says so. */
+            exportIsFree={exportIsFree}
+            exportGate={exportGate}
             tokenState={tokens.state}
             written={written}
             authoring={isAuthoring(design)}
@@ -1392,7 +1632,7 @@ const DesignDetail = () => {
     const webPanes = Platform.OS === "web";
     const showLive = canGoLive && (live || !design?.renderUrl);
 
-    const stage = (
+    const masterStage = (
         <StudioStage
             previewUrl={design?.previewUrl}
             live={showLive}
@@ -1415,13 +1655,47 @@ const DesignDetail = () => {
         />
     );
 
+    // ── The canvas follows the chip ──────────────────────────────────────
+    // The master gets StudioStage, which is the live player, the preview
+    // frames and one transport over the whole film. A cut gets none of those:
+    // all three are produced for index.html, and a cut is a sibling root the
+    // web renders no player for. Mounting the master's player under a cut's
+    // name would be the worst outcome available — a canvas that looks right
+    // and is showing a different film — so a cut shows what honestly exists
+    // for it. See components/designs/CutStage.tsx.
+    const onMaster = activeCut.isMaster;
+    const stage = onMaster ? masterStage : <CutStage chip={activeCut} exports={design?.exports} />;
+
+    // The row itself. Absent for a single-platform post and for a standalone
+    // design, which must behave exactly as they do today: no chips, no
+    // variation, no second render.
+    const cutRow = !cutsWorthShowing(cutsAnswer) ? null : (
+        <CutChips
+            chips={chips}
+            activeKey={activeCut.key}
+            onSelect={setActiveCutKey}
+            onOfferCuts={askAboutCuts ? () => setCutOfferOpen(true) : undefined}
+            offerLabel={
+                askAboutCuts
+                    ? `Cut for ${cutsToCreate.length} ${
+                          cutsToCreate.length === 1 ? "platform" : "platforms"
+                      }`
+                    : undefined
+            }
+            busy={creatingCuts}
+        />
+    );
+
     // ── Live or the rendered file ───────────────────────────────────────
     // Lifted out of the desktop column because the phone needs it too, and
     // did not have it: `live` starts false, so `showLive` is false for any
     // design that has been rendered — and with the toggle only in the xl
     // branch, a phone could not reach the live film at all. Which is the
     // whole of Phase 17b, unreachable by the users it was built for.
-    const sourceTabs = canGoLive && !!design?.renderUrl && (
+    //
+    // Only on the master: the toggle chooses between ITS player and ITS file,
+    // and a cut has neither, so on a cut it would switch nothing.
+    const sourceTabs = onMaster && canGoLive && !!design?.renderUrl && (
         <View style={styles.sourceTabs}>
             {[
                 { on: showLive, label: "Live", v: true },
@@ -1495,12 +1769,49 @@ const DesignDetail = () => {
                 }
                 showBackButton
                 mobileActions="all"
+                /* Before the divider: making or opening a post is navigation
+                   beside Render, which is the one action here that spends
+                   money. */
+                viewingActionButtons={postAction ? [postAction] : undefined}
                 workflowActionButtons={renderAction ? [renderAction] : undefined}
             />
             {/* Under the header, across the whole page, so it is visible
                 from the brief box, the stage and the timeline alike —
                 without covering any of them. */}
             <LoadingStripe visible={!loadedOnce} label="Loading this design" />
+
+            {/* ── The post was made, and you are still in the film ─────────
+                Settled (§6.6.2): creating a post does NOT navigate — opening
+                it would throw you out of a film you may still be editing. So
+                the confirmation carries the way in, and the choice stays the
+                user's. It is dismissible, because a strip that cannot be shut
+                is a strip that eventually gets ignored. */}
+            {newPost ? (
+                <View style={styles.postedStrip}>
+                    <Text style={styles.postedText}>
+                        {newPost.attachedRender
+                            ? "Post created, with this film already on it."
+                            : "Post created. The film attaches itself when you render."}
+                    </Text>
+                    <Pressable
+                        onPress={() => openPost(newPost.contentId)}
+                        style={({ pressed }) => [styles.postedBtn, pressed && styles.headerRenderDim]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Open the new post"
+                    >
+                        <Text style={styles.postedBtnLabel}>Open it</Text>
+                    </Pressable>
+                    <Pressable
+                        onPress={() => setNewPost(null)}
+                        style={({ pressed }) => [styles.postedClose, pressed && styles.headerRenderDim]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Dismiss"
+                        hitSlop={8}
+                    >
+                        <Text style={styles.postedCloseLabel}>✕</Text>
+                    </Pressable>
+                </View>
+            ) : null}
 
             {xl ? (
                 <View style={styles.desktop}>
@@ -1524,6 +1835,7 @@ const DesignDetail = () => {
                             />
                         )}
                         <View style={styles.centerPane}>
+                            {cutRow}
                             {sourceTabs}
                             {stage}
                         </View>
@@ -1537,7 +1849,13 @@ const DesignDetail = () => {
                         )}
                         <View style={[styles.rightPane, { width: panes.right }]}>{sidePanel}</View>
                     </View>
-                    {timeline}
+                    {/* The MASTER's timeline, parsed from index.html. A cut is
+                        a sibling root the web parses no scenes for, so while
+                        one is open the rows below would belong to a different
+                        film — drawing them under a cut's canvas is exactly the
+                        kind of quiet disagreement the chip row exists to
+                        prevent. */}
+                    {onMaster && timeline}
                 </View>
             ) : (
                 <View style={styles.mobile}>
@@ -1559,13 +1877,29 @@ const DesignDetail = () => {
                             </Pressable>
                         ))}
                     </View>
+                    {pane === "stage" && cutRow}
                     {pane === "stage" && sourceTabs}
                     <View style={styles.mobileBody}>
                         {pane === "brief" ? briefPanel : pane === "layers" ? sidePanel : stage}
                     </View>
-                    {pane === "stage" && timeline}
+                    {/* The timeline is the MASTER's — it is parsed from
+                        index.html — so it stays folded while a cut is open
+                        rather than drawing the wrong film's rows under it. */}
+                    {pane === "stage" && onMaster && timeline}
                 </View>
             )}
+
+            {/* The question Export asks once, before it renders anything.
+                Two buttons and no third option — see §7.5 and the file's own
+                note on why "Create the cuts" deliberately stops. */}
+            <CutOfferModal
+                visible={cutOfferOpen}
+                plans={cutsToCreate}
+                onExportFilm={declineCutOffer}
+                onCreateCuts={acceptCutOffer}
+                onClose={() => setCutOfferOpen(false)}
+                creating={creatingCuts}
+            />
 
             {/* The asset preview the rest of the app uses, reused here so a
                 file in the media panel opens the way a file opens
@@ -1677,6 +2011,50 @@ function useStyles(colors: ReturnType<typeof Colors>) {
                     lineHeight: lh(16),
                     fontWeight: "700",
                     color: colors.onPrimary,
+                },
+                headerPost: {
+                    backgroundColor: withAlpha(colors.primary, 0.1),
+                    borderRadius: 999,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                },
+                headerPostLabel: {
+                    fontSize: fs(12),
+                    lineHeight: lh(16),
+                    fontWeight: "700",
+                    color: colors.primary,
+                },
+                postedStrip: {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingHorizontal: 14,
+                    paddingVertical: 9,
+                    backgroundColor: withAlpha(colors.primary, 0.12),
+                },
+                postedText: {
+                    flex: 1,
+                    fontSize: fs(12),
+                    lineHeight: lh(17),
+                    color: colors.text,
+                },
+                postedBtn: {
+                    backgroundColor: colors.primary,
+                    borderRadius: 999,
+                    paddingHorizontal: 14,
+                    paddingVertical: 6,
+                },
+                postedBtnLabel: {
+                    fontSize: fs(12),
+                    lineHeight: lh(16),
+                    fontWeight: "700",
+                    color: colors.onPrimary,
+                },
+                postedClose: { paddingHorizontal: 4 },
+                postedCloseLabel: {
+                    fontSize: fs(12),
+                    lineHeight: lh(16),
+                    color: colors.textSecondary,
                 },
                 mobile: { flex: 1 },
                 mobileBody: { flex: 1 },

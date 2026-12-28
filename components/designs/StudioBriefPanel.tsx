@@ -37,6 +37,18 @@ export interface StudioBriefPanelProps {
     onBriefChange: (text: string) => void;
     status: DesignStatus;
     gate: DesignGate;
+    /**
+     * Whether exporting this design costs the wallet anything.
+     *
+     * ⚠️ The money wall above is about WRITING, which is never free. A still —
+     * and a carousel of stills — is a screenshot: the backend charges it
+     * nothing and answers 200 even on an empty wallet. Without this the panel
+     * says "you're out of AI tokens" over a design whose export the server
+     * would do happily, and the user reads one wall as both.
+     */
+    exportIsFree?: boolean;
+    /** What actually stands between the user and an export. Usually nothing. */
+    exportGate?: DesignGate;
     tokenState: string;
 
     written: boolean;
@@ -81,6 +93,8 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
     onBriefChange,
     status,
     gate,
+    exportIsFree = false,
+    exportGate = null,
     tokenState,
     written,
     authoring,
@@ -145,6 +159,52 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
         tokenState === "critical" ||
         tokenState === "low";
 
+    /**
+     * The finished film's own links.
+     *
+     * ⚠️ Drawn in the money-walled branches too. Copying a URL and opening a
+     * file that already exists is not metered — the tokens for it were spent
+     * when it was rendered — so hiding it behind "you're out of AI tokens"
+     * takes away something nothing is charging for, from the user least able
+     * to replace it.
+     */
+    const exportRow = !renderUrl ? null : (
+        <View style={styles.row}>
+            <Pressable
+                onPress={() => {
+                    Clipboard.setStringAsync(renderUrl);
+                    Toaster.success("Link copied", "The film's URL is on your clipboard.");
+                }}
+                style={({ pressed }) => [styles.exportBtn, pressed && styles.dim]}
+                accessibilityRole="button"
+            >
+                <Text style={styles.exportLabel}>Copy link</Text>
+            </Pressable>
+            <Pressable
+                onPress={() => Linking.openURL(renderUrl)}
+                style={({ pressed }) => [styles.exportBtn, pressed && styles.dim]}
+                accessibilityRole="button"
+            >
+                <Text style={styles.exportLabel}>Open file</Text>
+            </Pressable>
+        </View>
+    );
+
+    /**
+     * Said beside the wallet wall, never instead of it.
+     *
+     * The wall is true about writing and false about this export, and a user
+     * who reads one as both does not press a button the server would answer.
+     * Only when nothing else is in the export's way.
+     */
+    const freeExportNote =
+        exportIsFree && written && !exportGate ? (
+            <Text style={styles.note}>
+                Exporting this one is free — a photo is a screenshot, not a render, so it spends
+                nothing from the wallet. You can still export it.
+            </Text>
+        ) : null;
+
     return (
         <View style={styles.root}>
             {/* ── The status, where the thread's header shows it ──────────
@@ -194,18 +254,25 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
             {hasActions && (
             <View style={styles.actions}>
                 {gate === "tokens_exhausted" ? (
-                    <UpgradeInline
-                        message="You're out of AI tokens this month. Add a top-up to keep making designs."
-                        ctaLabel="Add tokens"
-                        feature="design_studio"
-                        reason="tokens_exhausted"
-                    />
+                    <>
+                        <UpgradeInline
+                            message="You're out of AI tokens this month. Add a top-up to keep writing designs."
+                            ctaLabel="Add tokens"
+                            feature="design_studio"
+                            reason="tokens_exhausted"
+                        />
+                        {freeExportNote}
+                        {exportRow}
+                    </>
                 ) : gate === "plan_locked" ? (
-                    <UpgradeInline
-                        message="Design Studio is on the paid plans."
-                        feature="design_studio"
-                        reason="plan_locked"
-                    />
+                    <>
+                        <UpgradeInline
+                            message="Design Studio is on the paid plans."
+                            feature="design_studio"
+                            reason="plan_locked"
+                        />
+                        {exportRow}
+                    </>
                 ) : (
                     <>
                         {/* ── ⚠️ Not offered while the thread is showing ──
@@ -257,27 +324,7 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
                             automatically, but the file itself is what a
                             standalone design has, so it is reachable here
                             either way rather than only through the post. */}
-                        {!!renderUrl && (
-                            <View style={styles.row}>
-                                <Pressable
-                                    onPress={() => {
-                                        Clipboard.setStringAsync(renderUrl);
-                                        Toaster.success("Link copied", "The film's URL is on your clipboard.");
-                                    }}
-                                    style={({ pressed }) => [styles.exportBtn, pressed && styles.dim]}
-                                    accessibilityRole="button"
-                                >
-                                    <Text style={styles.exportLabel}>Copy link</Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={() => Linking.openURL(renderUrl)}
-                                    style={({ pressed }) => [styles.exportBtn, pressed && styles.dim]}
-                                    accessibilityRole="button"
-                                >
-                                    <Text style={styles.exportLabel}>Open file</Text>
-                                </Pressable>
-                            </View>
-                        )}
+                        {exportRow}
 
                         {/* Where the film lands. One line, not three: it
                             says where the film is now, and the three answers
@@ -310,11 +357,13 @@ const StudioBriefPanel: React.FC<StudioBriefPanelProps> = ({
                             </Text>
                         )}
 
+                        {freeExportNote}
+
                         {(tokenState === "critical" || tokenState === "low") && (
                             <Text style={styles.note}>
-                                Running low on AI tokens — writing and rendering spend from the
-                                same wallet, and writing is the larger of the two. Previewing
-                                does not.
+                                {exportIsFree
+                                    ? "Running low on AI tokens — writing spends from the wallet. Previewing does not, and neither does exporting this one."
+                                    : "Running low on AI tokens — writing and rendering spend from the same wallet, and writing is the larger of the two. Previewing does not."}
                             </Text>
                         )}
                     </>

@@ -2,8 +2,13 @@ import { Attachment } from "@/shared-libs/firestore/trendly-pro/constants/attach
 import {
     contentPublishGates,
     destinationBlockMap,
+    destinationReadiness,
     destinationWarnings,
+    effectiveForDestination,
     MAX_INSTAGRAM_CAROUSEL,
+    missingMediaFor,
+    readyDestinations,
+    waitingOnSentence,
 } from "../publish-readiness";
 
 const img: Attachment = { type: "image", imageUrl: "https://x/a.jpg" };
@@ -241,5 +246,224 @@ describe("carousels, per destination", () => {
         expect(
             destinationWarnings([dest("linkedin")], { ...base, contentFormat: "post", attachments: [img] })
         ).toEqual([]);
+    });
+});
+
+// ─── Per-platform cuts ────────────────────────────────────────────────────────
+// Readiness stopped being one answer: a cut's films land on that platform's
+// variation, so Instagram can be ready on its 9:16 film while YouTube waits on
+// its 16:9 — and the post can still go out to the ready ones.
+
+describe("readiness with per-platform cuts", () => {
+    const dest = (platform: any, id = platform) => ({ socialAccountId: id, platform });
+    const igFilm: Attachment = { type: "video", playUrl: "https://x/ig-9x16.mp4" };
+
+    /** A reel whose MASTER never rendered, with Instagram's own cut attached. */
+    const igOnly = {
+        ...base,
+        contentFormat: "reel" as const,
+        attachments: [] as Attachment[],
+        designRenderState: "never" as const,
+        variations: [
+            {
+                platform: "instagram" as const,
+                attachments: [igFilm],
+                overriddenFields: ["attachments" as const],
+            },
+        ],
+    };
+
+    it("stops refusing the whole post when one platform has its own film", () => {
+        // Without a cut this is "Render your film before publishing" and the
+        // modal never opens — which would refuse a publish the backend makes.
+        expect(contentPublishGates({ ...igOnly, variations: [] })).toHaveLength(1);
+        expect(contentPublishGates(igOnly)).toEqual([]);
+    });
+
+    it("still refuses the post when nothing anywhere has media", () => {
+        expect(
+            contentPublishGates({
+                ...igOnly,
+                variations: [{ platform: "instagram", overriddenFields: [] }],
+            })
+        ).toHaveLength(1);
+    });
+
+    it("sends each destination its OWN film and blocks the one still waiting", () => {
+        const r = destinationReadiness([dest("instagram"), dest("youtube")], {}, igOnly);
+        expect(r[0].ready).toBe(true);
+        expect(r[0].mediaOrigin).toBe("own");
+        expect(r[1].ready).toBe(false);
+        // Named by the ROOT cause rather than by the symptom: YouTube has no
+        // video because the film was never rendered, and "render your film" is
+        // the action, where "add a video" would send the user to an upload
+        // button they do not need.
+        expect(r[1].reason).toMatch(/not rendered/i);
+        // YouTube inherits the (empty) generic media rather than having its own.
+        expect(r[1].mediaOrigin).toBe("generic");
+    });
+
+    it("says plainly what the ones that cannot go out are waiting on", () => {
+        const r = destinationReadiness([dest("instagram"), dest("youtube")], {}, igOnly);
+        expect(waitingOnSentence(r)).toBe("YouTube: film not rendered");
+        expect(waitingOnSentence(r.slice(0, 1))).toBe("");
+    });
+
+    it("groups two accounts waiting on the same thing into one fact", () => {
+        const r = destinationReadiness(
+            [dest("youtube", "yt-1"), dest("youtube", "yt-2"), dest("instagram")],
+            {},
+            igOnly
+        );
+        expect(waitingOnSentence(r)).toBe("YouTube: film not rendered");
+    });
+
+    it("hands back exactly the destinations that can go out now", () => {
+        const picked = [dest("instagram"), dest("youtube")];
+        expect(readyDestinations(picked, {}, igOnly).map((d) => d.platform)).toEqual(["instagram"]);
+    });
+
+    it("reads a platform's own caption as its own, and an inherited one as the post's", () => {
+        const r = destinationReadiness([dest("instagram"), dest("youtube")], {}, {
+            ...igOnly,
+            variations: [
+                {
+                    platform: "instagram",
+                    attachments: [igFilm],
+                    caption: "written for instagram",
+                    overriddenFields: ["attachments", "caption"],
+                },
+            ],
+        });
+        expect(r[0].captionOrigin).toBe("own");
+        expect(r[1].captionOrigin).toBe("generic");
+    });
+
+    it("lets a platform with its own caption publish when the generic one is empty", () => {
+        const noGenericCaption = {
+            ...base,
+            caption: "",
+            contentFormat: "reel" as const,
+            attachments: [vid],
+            variations: [
+                {
+                    platform: "instagram" as const,
+                    caption: "written for instagram",
+                    overriddenFields: ["caption" as const],
+                },
+            ],
+        };
+        // The modal opens...
+        expect(contentPublishGates(noGenericCaption)).toEqual([]);
+        // ...Instagram goes out on its own words, and the platform still
+        // relying on the empty generic caption is named rather than silently
+        // posting a bare video.
+        const r = destinationReadiness([dest("instagram"), dest("facebook")], {}, noGenericCaption);
+        expect(r[0].ready).toBe(true);
+        expect(r[1].ready).toBe(false);
+        expect(r[1].reason).toMatch(/caption/i);
+    });
+
+    it("takes a platform's options wholesale, never merged with the generic ones", () => {
+        // What the backend's EffectiveForPlatform does. A variation carrying a
+        // subreddit and no YouTube title must NOT inherit the generic title, or
+        // the gate passes a destination the publisher then refuses.
+        const own = effectiveForDestination(
+            "youtube",
+            {
+                ...base,
+                contentFormat: "video",
+                attachments: [vid],
+                variations: [
+                    {
+                        platform: "youtube",
+                        overriddenFields: [],
+                        platformOptions: { youtubePrivacy: "unlisted" },
+                    },
+                ],
+            },
+            { youtubeTitle: "the generic title" }
+        );
+        expect(own.platformOptions.youtubeTitle).toBeUndefined();
+        expect(own.platformOptions.youtubePrivacy).toBe("unlisted");
+    });
+
+    it("counts a carousel warning on the slides THAT platform is getting", () => {
+        // Counted on the generic post's slides this would name slide 2; the
+        // film LinkedIn is actually getting has its video third.
+        const w = destinationWarnings([dest("linkedin")], {
+            ...base,
+            contentFormat: "carousel",
+            attachments: [img, vid, img],
+            variations: [
+                {
+                    platform: "linkedin",
+                    attachments: [img, img, vid],
+                    overriddenFields: ["attachments"],
+                },
+            ],
+        });
+        expect(w[0].message).toMatch(/slide 3/);
+    });
+
+    it("behaves exactly as before for a post with no variations at all", () => {
+        const plain = { ...base, contentFormat: "video" as const, attachments: [vid] };
+        expect(contentPublishGates(plain)).toEqual([]);
+        const r = destinationReadiness([dest("youtube")], { youtubeTitle: "T" }, plain);
+        expect(r[0]).toMatchObject({ ready: true, mediaOrigin: "generic", captionOrigin: "generic" });
+    });
+});
+
+describe("missingMediaFor", () => {
+    it("asks the same question of one destination's files as the content tier does", () => {
+        expect(missingMediaFor("post", [])).toMatch(/image/i);
+        expect(missingMediaFor("post", [img])).toBeNull();
+        expect(missingMediaFor("reel", [img])).toMatch(/video/i);
+        expect(missingMediaFor("reel", [vid])).toBeNull();
+        expect(missingMediaFor("carousel", [img])).toMatch(/2 slides/);
+        expect(missingMediaFor("carousel", [img, vid])).toBeNull();
+    });
+
+    it("asks nothing of a text post or a live, which have no media", () => {
+        expect(missingMediaFor("text", [])).toBeNull();
+        expect(missingMediaFor("live", [])).toBeNull();
+    });
+});
+
+describe("a platform still on the generic film inherits its problem", () => {
+    const dest = (platform: any, id = platform) => ({ socialAccountId: id, platform });
+    const igFilm: Attachment = { type: "video", playUrl: "https://x/ig.mp4" };
+
+    /** The master rendered, then the film was edited; Instagram re-cut, YouTube did not. */
+    const staleMaster = {
+        ...base,
+        contentFormat: "reel" as const,
+        attachments: [vid],
+        designRenderState: "stale" as const,
+        variations: [
+            {
+                platform: "instagram" as const,
+                attachments: [igFilm],
+                overriddenFields: ["attachments" as const],
+            },
+        ],
+    };
+
+    it("blocks the inheriting destination and lets the re-cut one through", () => {
+        // The content gate stood down, so the protection has to be here or a
+        // stale film publishes in silence.
+        expect(contentPublishGates(staleMaster)).toEqual([]);
+        const r = destinationReadiness([dest("instagram"), dest("youtube")], { youtubeTitle: "T" }, staleMaster);
+        expect(r[0].ready).toBe(true);
+        expect(r[1].ready).toBe(false);
+        expect(r[1].reason).toMatch(/changed since/i);
+    });
+
+    it("blocks an inheriting destination when the master never rendered", () => {
+        const r = destinationReadiness([dest("youtube")], { youtubeTitle: "T" }, {
+            ...staleMaster,
+            designRenderState: "never",
+        });
+        expect(r[0].reason).toMatch(/not rendered/i);
     });
 });
