@@ -2,6 +2,7 @@ import InboxModeToggle from "@/components/inbox/InboxModeToggle";
 import InboxView from "@/components/inbox/InboxView";
 import { InboxMode } from "@/components/inbox/types";
 import PageHeader from "@/components/ui/page-header";
+import MenuDrawerButton from "@/components/menu/MenuDrawerButton";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import AppLayout from "@/layouts/app-layout";
 import React, { useState } from "react";
@@ -20,6 +21,7 @@ const InboxScreen = () => {
                 actionButtons={[
                     <InboxModeToggle key="mode" mode={mode} onChange={setMode} />,
                 ]}
+                rightComponent={<MenuDrawerButton />}
             />
             {/* No "bottom" edge: the tab bar below already reserves the bottom
                 safe-area inset, so repeating it here leaves a dead band above

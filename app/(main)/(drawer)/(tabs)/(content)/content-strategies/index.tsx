@@ -5,6 +5,7 @@ import { ContentStrategy } from "@/components/content-strategy/types";
 import { useSidebarParam } from "@/components/drawer-layout/use-sidebar-param";
 import ShareModal from "@/components/sharing/ShareModal";
 import PageHeader from "@/components/ui/page-header";
+import MenuDrawerButton from "@/components/menu/MenuDrawerButton";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useBreakpoints } from "@/hooks";
 import { useStrategies } from "@/hooks/use-strategies";
@@ -12,7 +13,7 @@ import AppLayout from "@/layouts/app-layout";
 import { useConfirmationModel } from "@/shared-uis/components/ConfirmationModal";
 import Toaster from "@/shared-uis/components/toaster/Toaster";
 import Colors from "@/shared-uis/constants/Colors";
-import { faBars } from "@fortawesome/free-solid-svg-icons";
+import { faBarsStaggered } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useTheme } from "@react-navigation/native";
 import { useRouter } from "expo-router";
@@ -105,7 +106,7 @@ const ContentStrategiesIndex = () => {
                 style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
                 onPress={() => setDrawerOpen(true)}
             >
-                <FontAwesomeIcon icon={faBars} size={18} color={colors.text} />
+                <FontAwesomeIcon icon={faBarsStaggered} size={18} color={colors.text} />
             </Pressable>
         );
     }, [strategies.length, colors.text, styles]);
@@ -116,7 +117,16 @@ const ContentStrategiesIndex = () => {
                 title={xl ? "Content Strategy" : "Strategy"}
                 subtitle="Form a strategy before putting it in actionable content"
                 showBackButton={false}
-                rightComponent={headerLeftAction}
+                rightComponent={
+                    <>
+                        {/* The strategies switcher keeps a staggered hamburger
+                            and the brand menu a plain one: on a phone these two
+                            sit side by side, and two identical glyphs would be
+                            a coin toss. */}
+                        {headerLeftAction}
+                        <MenuDrawerButton />
+                    </>
+                }
                 mobileActions="all"
             />
 

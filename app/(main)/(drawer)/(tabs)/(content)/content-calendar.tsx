@@ -17,6 +17,7 @@ import RightPanelFab from "@/components/shared/RightPanelFab";
 import ShareButton from "@/components/sharing/ShareButton";
 import { View } from "@/components/theme/Themed";
 import PageHeader from "@/components/ui/page-header";
+import MenuDrawerButton from "@/components/menu/MenuDrawerButton";
 import { GUIDE_TOUR_CALENDAR_MOBILE, GUIDE_TOUR_CALENDAR_WEB } from "@/components/guide-tour/guide-tour-config";
 import { useBrandContext } from "@/contexts/brand-context.provider";
 import { useBreakpoints } from "@/hooks";
@@ -414,6 +415,7 @@ const ContentCalendarScreen = () => {
                 subtitle="Plan and visualise your entire content schedule"
                 showBackButton={false}
                 actionButtons={headerActionButtons}
+                rightComponent={<MenuDrawerButton />}
                 mobileActions="all"
             />
 

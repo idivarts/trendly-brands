@@ -2,7 +2,6 @@ import { isStudioShell } from "@/utils/studio-shell/shell";
 import { Tabs } from "expo-router";
 import React from "react";
 
-import ProfileIcon from "@/components/explore-influencers/profile-icon";
 import { useClientOnlyValue } from "@/components/useClientOnlyValue";
 import { useInboxUnread } from "@/contexts/inbox-unread-context.provider";
 import { useBreakpoints } from "@/hooks";
@@ -10,6 +9,7 @@ import Colors from "@/shared-uis/constants/Colors";
 import {
     faCalendarDays,
     faFileLines,
+    faFilm,
     faInbox,
     faPenRuler,
 } from "@fortawesome/free-solid-svg-icons";
@@ -38,8 +38,6 @@ const TabLayout = () => {
     // device with no inset, and the inset only ever substitutes for that last 6.
     const insets = useSafeAreaInsets();
     const bottomPadding = Math.max(insets.bottom, BAR_BOTTOM_PADDING);
-
-    const menuTabButton = () => <ProfileIcon />;
 
     return (
         <Tabs
@@ -155,7 +153,42 @@ const TabLayout = () => {
                 }}
             />
 
-            {/* Tab 4: Inbox — unified messages & comments */}
+            {/* Tab 4: Design — the design studio shelf. Replaces the old
+                "My Brand" tab, whose menu is now a drawer reachable from every
+                header, so the fifth slot goes to something you make things
+                with rather than a way to navigate. */}
+            <Tabs.Screen
+                name="designs"
+                options={{
+                    title: "Design",
+                    headerShown: false,
+                    tabBarIcon: ({ color, focused }) => (
+                        <FontAwesomeIcon
+                            color={color}
+                            icon={faFilm}
+                            size={22}
+                        />
+                    ),
+                }}
+            />
+
+            {/* Hidden: a single design. Like the strategy detail route this is a
+                focused, full-screen surface with its own bottom-anchored UI, so
+                the bottom tab bar comes off entirely. It has to live in THIS
+                navigator rather than (secondary): /designs and /designs/:id are
+                one URL subtree, and splitting them across two navigators is how
+                "back from the studio lands nowhere" happens. */}
+            <Tabs.Screen
+                name="designs/[designId]"
+                options={{
+                    tabBarItemStyle: { display: "none" },
+                    tabBarStyle: { display: "none" },
+                    headerShown: false,
+                }}
+                getId={({ params }) => params?.designId as string}
+            />
+
+            {/* Tab 5: Inbox — unified messages & comments */}
             <Tabs.Screen
                 name="inbox"
                 options={{
@@ -173,16 +206,6 @@ const TabLayout = () => {
                             size={22}
                         />
                     ),
-                }}
-            />
-
-            {/* Tab 5: Brand Menu */}
-            <Tabs.Screen
-                name="menu"
-                options={{
-                    title: "My Brand",
-                    headerShown: false,
-                    tabBarIcon: () => menuTabButton(),
                 }}
             />
 

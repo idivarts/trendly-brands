@@ -18,6 +18,7 @@ import {
 import { GUIDE_TOUR_CONTENT_WEB } from "@/components/guide-tour/guide-tour-config";
 import { View } from "@/components/theme/Themed";
 import PageHeader from "@/components/ui/page-header";
+import MenuDrawerButton from "@/components/menu/MenuDrawerButton";
 import { useSubscribeNudge } from "@/contexts/subscribe-nudge-context.provider";
 import { useBreakpoints } from "@/hooks";
 import { useContents } from "@/hooks/use-contents";
@@ -153,6 +154,7 @@ const ContentsScreen = () => {
                 showBackButton={false}
                 viewingActionButtons={items.length > 0 ? viewingButtons : []}
                 workflowActionButtons={items.length > 0 ? [addButton] : []}
+                rightComponent={<MenuDrawerButton />}
                 mobileActions="all"
             />
 
